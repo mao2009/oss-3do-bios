@@ -69,9 +69,9 @@ int xbus_reset(void);
  * resynchronised, and an unfinished data transfer is cancelled with a bounded
  * device reset followed by reinitialisation (unit selection preserved, media
  * access acknowledged).  Returns 0 when the bus is usable again, -1 when the
- * bounded attempts are exhausted or the reset cannot be verified.  After
- * that, further calls are refused without touching the bus until
- * xbus_reset() succeeds.
+ * bounded attempts are exhausted or the reset cannot be verified.  Once the
+ * bounded attempts are exhausted, further calls are refused without touching
+ * the bus until xbus_reset() succeeds.
  *
  * After a reset the data path may still be unproven (a quiet window is not
  * proof that an old transfer stopped).  That is not hidden here: the next

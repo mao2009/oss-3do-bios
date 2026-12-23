@@ -113,11 +113,6 @@ static enum xbus_state xbus_state = XBUS_STATE_IDLE;
  * while the data path was never used.  Cleared only by a proven transfer. */
 static int xbus_data_unproven;
 
-/* Last block the driver issued a transfer for.  After a fault it is the only
- * address the driver knows is meaningful on this disc, so it is what the
- * post-reset scrub re-reads. */
-static uint32_t xbus_last_block;
-
 /* One sector transfer (defined below the recovery helpers). */
 static int xbus_transfer_locked(uint32_t block, void *dst, int strict);
 
@@ -312,8 +307,11 @@ static int xbus_reset_locked(void)
     xbus_state = XBUS_STATE_DRAINING;
     if (xbus_resync() != 0) {
         /* A status failure is reported through xbus_sync; the data result
-         * is kept independent.  Either way the reset is not verified. */
-        (void)xbus_data_quiet();
+         * is kept independent but never discarded: bytes seen here mean the
+         * data path is definitely not drained, and a later reset must not
+         * declare it clean from a quiet window alone. */
+        if (xbus_data_quiet() != 0)
+            xbus_data_unproven = 1;
         xbus_state = XBUS_STATE_RESET_REQUIRED;
         return -1;
     }
@@ -584,7 +582,8 @@ int xbus_attach(void)
     }
 
 out:
-    if (rc == 0 && xbus_state != XBUS_STATE_IDLE) {
+    if (rc == 0 && (xbus_state != XBUS_STATE_IDLE ||
+                    xbus_sync != XBUS_SYNC_OK)) {
         /* Attaching again (media change, re-open) is not a way around the
          * recovery path: run the same bounded recovery and keep its result.
          * The recovery budget is never reset here either. */
@@ -744,7 +743,6 @@ static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
     uint32_t reply[4], len = 0, st = 0;
     int r;
 
-    xbus_last_block = block;
     minutes = udivmod32(block, 4500u, &rem);
     seconds = udivmod32(rem, 75u, &frames);
     w0 = (0x10u << 24) | (minutes << 16) | (seconds << 8) | frames;

@@ -27,41 +27,49 @@ MEMORY
   dram (rwx): ORIGIN = 0x00000000, LENGTH = 2M
 }
 
+PHDRS
+{
+  rom      PT_LOAD FLAGS(5);   /* read + execute */
+  resident PT_LOAD FLAGS(5);
+  kernel   PT_LOAD FLAGS(4);   /* read only */
+  ram      PT_LOAD FLAGS(6);   /* read + write, no file contents */
+}
+
 SECTIONS
 {
   .boot 0x03000000 :
   {
     KEEP(*(.boot))
     . = ALIGN(4);
-  } > rom
+  } > rom :rom
 
   .romtags 0x03001000 :
   {
     KEEP(*(.romtags))
     . = ALIGN(4);
-  } > rom
+  } > rom :rom
 
   .text 0x03002000 :
   {
     *(.text*)
     *(.rodata*)
     . = ALIGN(4);
-  } > rom
+  } > rom :rom
 
   .data :
   {
     *(.data*)
     . = ALIGN(4);
-  } > rom
+  } > rom :rom
 
   /* .bss lives in the resident low page, away from the vector page and
    * the dipir blob.  It is not part of the ROM image. */
-  .bss 0x00005000 (NOLOAD) :
+  .bss 0x00005000 (NOLOAD) : AT(0x00005000)
   {
     *(.bss*)
     *(COMMON)
     . = ALIGN(4);
-  }
+  } :ram
 
   /* Resident blob: runs at 0x200, stored in ROM. */
   .resident 0x200 : AT(LOADADDR(.data) + SIZEOF(.data))
@@ -70,7 +78,7 @@ SECTIONS
     KEEP(*(.resident))
     . = ALIGN(4);
     __resident_end = .;
-  }
+  } :resident
 
   __resident_load = LOADADDR(.resident);
   __resident_size = __resident_end - __resident_start;
@@ -80,7 +88,7 @@ SECTIONS
   {
     KEEP(*(.kernel_placeholder))
     . = ALIGN(4);
-  } > rom
+  } > rom :kernel
 
   ASSERT(__resident_end <= 0x00003000, "resident blob overlaps the boot log")
   ASSERT(0x00004000 <= 0x00005000, "boot log overlaps .bss")

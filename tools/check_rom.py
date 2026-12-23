@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: MIT
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Structural checks for the built 1 MiB 3DO boot ROM image."""
 import struct
 import sys

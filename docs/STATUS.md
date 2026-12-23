@@ -1,8 +1,15 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 10). ROM SHA-256:
-`4d4bb87c429ce1a348db375eb0b1cc8f493109bb7fa131cdee448a455eb508a7`
-(32,344 bytes used of 1 MiB).
+Date: 2026-12-23 (round 13). ROM SHA-256:
+`213e8aeda9de154e82181f131297e5a2b51b8717e67695dac8aa61165f4339a2`
+(33,980 bytes used of 1 MiB), built with the ARM toolchain from Ubuntu 24.04
+(GCC 13.2.1, binutils 2.42).
+
+The ROM is reproducible with one toolchain, not across toolchains: a newer
+GCC/binutils produces a different (still valid) image, so this digest
+identifies the pinned build environment, not "the" ROM. The ELF program
+headers are now explicit (`PHDRS` in `ld/rom.ld`) so the segment layout does
+not depend on the linker's default section-to-segment heuristics.
 
 ## Verified
 

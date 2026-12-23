@@ -987,6 +987,9 @@ static void test_reset_with_delayed_data_fails(void)
     delay_data(4, 0x90, 2);
     CHECK(xbus_reset() == -1);
     CHECK(xbus_state == XBUS_STATE_RESET_REQUIRED);
+    /* The bytes seen during the failed reset are remembered: a later reset
+     * with a quiet FIFO must still not declare the path clean. */
+    CHECK(xbus_data_unproven == 1);
 
     fake_quiesce();
     CHECK(xbus_reset() == 0);
@@ -1224,6 +1227,23 @@ static void test_shifted_stream_rejected(void)
     CHECK(xbus_state == XBUS_STATE_CANCELLING);
 }
 
+static void test_attach_recovers_failed_framing(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+    const uint8_t rep[2] = { 0x02, 0x00 };
+
+    fake_reset();
+    /* Framing failed while the data path is idle: attach must not report
+     * success and leave every later command refused. */
+    xbus_sync = XBUS_SYNC_FAILED;
+    xbus_state = XBUS_STATE_IDLE;
+    CHECK(xbus_attach() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    status_reply(rep, sizeof(rep));
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == 0);
+}
+
 static void test_reentry_refused(void)
 {
     fake_reset();
@@ -1301,6 +1321,7 @@ int main(void)
     test_strict_requires_identity();
     test_strict_rejects_other_sector();
     test_attach_does_not_bypass_recovery();
+    test_attach_recovers_failed_framing();
     test_shifted_stream_rejected();
 
     printf("xbus tests: PASS\n");

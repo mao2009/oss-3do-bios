@@ -163,11 +163,14 @@ class CommandResult:
 
 
 def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
-    """Kill the validator and any children it spawned."""
-    if proc.poll() is not None:
-        return
+    """Kill the validator and any children it spawned.
+
+    start_new_session=True makes the child's pid its process-group id, so the
+    group is killed even when the direct child has already exited and only a
+    helper that inherited the pipes is left.
+    """
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError, OSError):
         try:
             proc.kill()
