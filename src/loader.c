@@ -26,20 +26,6 @@ static int checked_add(uint32_t n, uint32_t add, uint32_t *out)
     return 0;
 }
 
-/* Sector range [first, first+count) inside a disc with `last` as its final
- * addressable block (inclusive).  An unknown end (0) is rejected: not
- * knowing the media size is not a licence to read anywhere (R-34). */
-static int loader_disc_range_ok(uint32_t first, uint32_t count, uint32_t last)
-{
-    uint32_t end;
-
-    if (last == 0 || count == 0)
-        return 0;
-    if (checked_add(first, count, &end) != 0)
-        return 0;
-    return first <= last && end - 1 <= last;
-}
-
 int component_load(uint32_t table_block, const RomTag *tag, uint32_t dram_size,
                    uint32_t disc_last, LoadSet *set, uint32_t *first_dest)
 {
@@ -85,8 +71,13 @@ int component_load(uint32_t table_block, const RomTag *tag, uint32_t dram_size,
 
     {
         uint32_t first;
+        /* The disc-range rules are shared with disc.c via
+         * disc_range_valid().  There is no track-start context here: the
+         * table block derives from an already validated label block, so 0
+         * is the lower bound.  An unknown disc end is rejected rather than
+         * treated as unbounded (R-34). */
         if (checked_add(table_block, tag->offset, &first) != 0 ||
-            !loader_disc_range_ok(first, nblocks, disc_last)) {
+            !disc_range_valid(first, nblocks, 0, disc_last)) {
             log_str("load: component outside the disc\n");
             return -1;
         }
@@ -202,8 +193,23 @@ int component_load(uint32_t table_block, const RomTag *tag, uint32_t dram_size,
 
 void loader_clear_gaps(LoadSet *set, uint32_t dram_size)
 {
-    uint32_t limit = dram_size - LOADER_STACK_RESERVE;
+    uint32_t limit;
     uint32_t i, j;
+
+    /* This runs on a LoadSet produced by component_load, but keep it from
+     * writing anywhere on a malformed set (bad count, wrapped range or a
+     * range in the resident page). */
+    if (dram_size <= LOADER_STACK_RESERVE)
+        return;
+    limit = dram_size - LOADER_STACK_RESERVE;
+    if (set->count > LOADER_MAX_COMPONENTS)
+        return;
+    for (i = 0; i < set->count; i++) {
+        if (set->ranges[i].dest < LOADER_MIN_DEST ||
+            set->ranges[i].dest > limit ||
+            set->ranges[i].size > limit - set->ranges[i].dest)
+            return;
+    }
 
     /* Sort the ranges into ascending address order in place.  The recorded
      * order is therefore not preserved; later users of the set
@@ -238,39 +244,89 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
 {
     const uint8_t *h = (const uint8_t *)(uintptr_t)kernel;
     uint32_t i, covered = 0;
+    uint32_t usable;
 
     if (kernel < LOADER_MIN_DEST || (kernel & 3u) || kernel >= dram_size) {
         log_str("kernel: bad address\n");
         return -1;
     }
-    for (i = 0; i < set->count; i++) {
-        if (kernel >= set->ranges[i].dest &&
-            kernel + 0x100u <= set->ranges[i].dest + set->ranges[i].size)
-            covered = 1;
-    }
-    if (!covered) {
-        log_str("kernel: not inside a loaded component\n");
+    if (dram_size <= LOADER_STACK_RESERVE + STAGING_ADDR) {
+        log_str("kernel: DRAM too small\n");
         return -1;
     }
-    /* AIF header: the first four words are the decompressor entry.  The
-     * format allows branches, but a non-compressed image may use NOPs or
-     * zero there, so only clearly foreign words are rejected.  The one
-     * commercial kernel checked uses branches, which is not treated as a
-     * requirement for every AIF. */
+    usable = dram_size - LOADER_STACK_RESERVE;
+
+    /* A LoadSet comes from component_load, but this function is also a
+     * boundary: reject a malformed set before indexing it.  Every range
+     * must sit above the resident page and inside usable DRAM (so
+     * dest + size cannot wrap), and ranges must be pairwise disjoint. */
+    if (set->count > LOADER_MAX_COMPONENTS) {
+        log_str("kernel: invalid LoadSet count\n");
+        return -1;
+    }
+    for (i = 0; i < set->count; i++) {
+        if (set->ranges[i].dest < LOADER_MIN_DEST ||
+            set->ranges[i].size == 0 ||
+            set->ranges[i].dest > usable ||
+            set->ranges[i].size > usable - set->ranges[i].dest) {
+            log_str("kernel: invalid LoadSet range\n");
+            return -1;
+        }
+    }
+    for (i = 0; i < set->count; i++) {
+        uint32_t j;
+        for (j = i + 1; j < set->count; j++) {
+            if (overlaps(set->ranges[i].dest, set->ranges[i].size,
+                         set->ranges[j].dest, set->ranges[j].size)) {
+                log_str("kernel: overlapping LoadSet ranges\n");
+                return -1;
+            }
+        }
+    }
+
+    /* The 128-byte AIF header and the 3DO header after it must be backed
+     * by a loaded component. */
+    {
+        uint32_t kend;
+        if (checked_add(kernel, 0x100u, &kend) != 0 || kend > usable) {
+            log_str("kernel: truncated 3DO header\n");
+            return -1;
+        }
+        for (i = 0; i < set->count; i++) {
+            if (kernel >= set->ranges[i].dest &&
+                kend <= set->ranges[i].dest + set->ranges[i].size)
+                covered = 1;
+        }
+        if (!covered) {
+            log_str("kernel: not inside a loaded component\n");
+            return -1;
+        }
+    }
+    /* AIF first-level header: the first four words are the decompressor
+     * entry.  ARM60 implements ARMv3, where a branch is B/BL (bits 27:25
+     * == 101) with a condition field other than 0xF; 0xF is the reserved
+     * NV condition and does not encode a valid ARMv3 branch.  A
+     * non-compressed image may fill the entry with NOPs or zeros, so those
+     * are accepted too, but at least one real branch must start the
+     * image. */
     {
         int branch = 0;
         for (i = 0; i < 4; i++) {
             uint32_t w = be32(h + i * 4);
-            if (w != 0 && w != 0xE1A00000u &&
-                (w & 0x0E000000u) != 0x0A000000u) {
+            int is_branch = (w & 0x0E000000u) == 0x0A000000u;
+
+            if (w != 0 && w != 0xE1A00000u && !is_branch) {
                 log_str("kernel: unexpected AIF header word\n");
                 return -1;
             }
-            if ((w & 0x0E000000u) == 0x0A000000u && (w >> 28) != 0xFu)
+            if (is_branch) {
+                if ((w >> 28) == 0xFu) {
+                    log_str("kernel: invalid AIF branch condition\n");
+                    return -1;
+                }
                 branch = 1;
+            }
         }
-        /* At least one real (conditional) branch must start the image;
-         * NOPs and zeros fill the remaining words. */
         if (!branch) {
             log_str("kernel: no AIF entry branch\n");
             return -1;
@@ -297,7 +353,7 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
         if (checked_add(kernel, ro, &end) != 0 ||
             checked_add(end, rw, &end) != 0 ||
             checked_add(end, zi, &end) != 0 ||
-            end > dram_size - LOADER_STACK_RESERVE) {
+            end > usable) {
             log_str("kernel: image size outside DRAM\n");
             return -1;
         }
@@ -316,14 +372,10 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
             }
         }
         if (overlaps(kernel, total, STAGING_ADDR,
-                     dram_size - LOADER_STACK_RESERVE - STAGING_ADDR)) {
+                     usable - STAGING_ADDR)) {
             log_str("kernel: image overlaps staging\n");
             return -1;
         }
-    }
-    if (kernel + 0x80u + 0x40u > dram_size) {
-        log_str("kernel: truncated 3DO header\n");
-        return -1;
     }
     if (h[0x94] == 0) {
         log_str("kernel: invalid major version\n");

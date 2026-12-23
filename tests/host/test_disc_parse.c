@@ -85,10 +85,35 @@ static void test_romtags(void)
     assert(n == -1);
 }
 
+static void test_range(void)
+{
+    /* Known media: track 1 starts at block 10, last block 100. */
+    assert(disc_range_valid(10, 1, 10, 100) == 1);   /* track start */
+    assert(disc_range_valid(10, 91, 10, 100) == 1);  /* last == end */
+    assert(disc_range_valid(100, 1, 10, 100) == 1);  /* end block */
+    assert(disc_range_valid(9, 1, 10, 100) == 0);    /* below track start */
+    assert(disc_range_valid(101, 1, 10, 100) == 0);  /* end + 1 */
+    assert(disc_range_valid(10, 92, 10, 100) == 0);  /* last == end + 1 */
+    assert(disc_range_valid(10, 0, 10, 100) == 0);   /* count 0 */
+    assert(disc_range_valid(10, 1, 10, 0) == 0);     /* unknown end */
+    assert(disc_range_valid(10, 1, 10, 1) == 0);     /* first past end */
+
+    /* Block 0 is addressable when the track starts there. */
+    assert(disc_range_valid(0, 1, 0, 100) == 1);
+    assert(disc_range_valid(0, 101, 0, 100) == 1);
+    assert(disc_range_valid(0, 102, 0, 100) == 0);
+
+    /* first + count - 1 wrapping the address space is rejected. */
+    assert(disc_range_valid(0xFFFFFFFFu, 1, 0, 0xFFFFFFFFu) == 1);
+    assert(disc_range_valid(0xFFFFFFFFu, 2, 0, 0xFFFFFFFFu) == 0);
+    assert(disc_range_valid(0xFFFFFF00u, 0x101, 0, 0xFFFFFFFFu) == 0);
+}
+
 int main(void)
 {
     test_label();
     test_romtags();
+    test_range();
     printf("disc_parse tests: PASS\n");
     return 0;
 }
