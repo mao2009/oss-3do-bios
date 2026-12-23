@@ -213,6 +213,27 @@ tooling, BiosDevKit profile, dipir evidence).
 
 Not done: dipir runtime re-entry, warm reset, in-game save/load and NVRAM contents, multi-disc continuation, SectorECC, ROM file service.
 
+## Round 14
+
+Comparison-investigation results were integrated into the current XBUS state
+machine (the investigation itself was done at `07bc02e`).
+
+| Item | Result |
+| --- | --- |
+| CR13A-01 READ count | MEI commands are built as named seven-byte packets. The READ sector count is the last byte; the old `1 << 24` asked for 65536 sectors. Host tests assert the exact bytes written and every MSF field boundary (frame/second/minute carry, maximum 99:59:74) |
+| CR13A-02 DIPIR handshake | A media-access acknowledgement can latch DIPIR CURRENT, which makes CLIO abort FIFO accesses. The latch is cleared with the CLIO reset (`CSTAT = 0x30`) on every acknowledgement path (attach and recovery); unit selection and framing are re-established afterwards. The reset entry implements the warm-resume contract (continuation at `0x40`, magic `0x34`, CSTAT reason, ROM-range and SVC-context validation) so DRAM and the interrupted context survive |
+| CR13A-03 state gate | Every transfer passes an explicit IDLE/SCRUB_REQUIRED check before the command write; other states refuse without MMIO (test) |
+| CR13A-04 budget | Explicit `xbus_reset()` re-arms the bounded budget; internal automatic resets never do; a proven transfer clears it |
+| CR13A-05/06 integrity | The MEI stream is cooked user data: no header, EDC or ECC is available. A strict read after a fault is refused rather than guessed, and short data phases are documented as undetectable while DATA_VALID is level-held. SectorEDC/ECC is therefore not implementable from this stream; the dipir SectorECC ABI remains unknown |
+| CR13A-07 attach resync | Attach uses the common resynchronisation and falls back to the bounded device reset; the bespoke drain is gone |
+| CR13A-08 over-response | A byte observed at the final POLL now yields an over-response error and the sync-needed transition, instead of success |
+| CR13A-09 timeout | A shared poll budget bounds a whole command/transfer in addition to per-byte waits; a slow but progressing drive is tested to pass |
+| CR13A-10 states | DATA_PENDING and TRANSFER_ACTIVE now describe the actual drain (observed through a read hook) |
+| CR13A-11 re-entrancy | The busy guard masks IRQ/FIQ around check-and-set (CPSR saved/restored) instead of claiming atomicity; nested calls are refused. dipir runtime re-entry is still not implemented |
+| CR13A-12 MSF | Command MSF (binary, absolute block) is documented separately from the sector header MSF (absent in cooked data); boundary tests added |
+| Real games | Unmodified Opera (base core `805ac21`, without the Opera-side DIPIR fix) boots the disc OS and reaches Psychic Detective FMV at 4000 frames. 5DO keeps booting the disc OS and game. D no Shokutaku reaches in-game video on 5DO |
+| Not advanced | dipir runtime entry (no ABI evidence), full warm-reset UX, multi-disc continuation, in-game save/load and NVRAM contents |
+
 ## Next steps
 
 1. Drive the game through menus and confirm sustained gameplay, audio and
