@@ -81,7 +81,7 @@ int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
             return -1;
         }
         if (dest < LOADER_MIN_DEST || dest + len < dest ||
-            dest + len > dram_size) {
+            dest + len > dram_size - LOADER_STACK_RESERVE) {
             log_str("load: record outside DRAM\n");
             return -1;
         }
@@ -127,8 +127,9 @@ int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
     return 0;
 }
 
-void loader_clear_gaps(LoadSet *set)
+void loader_clear_gaps(LoadSet *set, uint32_t dram_size)
 {
+    uint32_t limit = dram_size - LOADER_STACK_RESERVE;
     uint32_t i, j;
 
     /* Ascending address order, without changing the recorded order. */
@@ -144,6 +145,8 @@ void loader_clear_gaps(LoadSet *set)
     for (i = 0; i + 1 < set->count; i++) {
         uint32_t end = set->ranges[i].dest + set->ranges[i].size;
         uint32_t next = set->ranges[i + 1].dest;
+        if (next > limit)
+            next = limit;
         if (next > end) {
             mem_set((void *)end, 0, next - end);
             log_str("load: cleared gap ");
@@ -153,4 +156,52 @@ void loader_clear_gaps(LoadSet *set)
             log_str("\n");
         }
     }
+}
+
+int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
+                           uint32_t dram_size)
+{
+    const uint8_t *h = (const uint8_t *)kernel;
+    uint32_t i, covered = 0;
+
+    if (kernel < LOADER_MIN_DEST || (kernel & 3u) || kernel >= dram_size) {
+        log_str("kernel: bad address\n");
+        return -1;
+    }
+    for (i = 0; i < set->count; i++) {
+        if (kernel >= set->ranges[i].dest &&
+            kernel + 0x100u <= set->ranges[i].dest + set->ranges[i].size)
+            covered = 1;
+    }
+    if (!covered) {
+        log_str("kernel: not inside a loaded component\n");
+        return -1;
+    }
+    /* AIF header: four branch/zero words, then SWI OS_Exit. */
+    if (h[0x10] != 0xEF || h[0x11] != 0x00 || h[0x12] != 0x00 ||
+        h[0x13] != 0x11) {
+        log_str("kernel: no AIF header\n");
+        return -1;
+    }
+    /* 3DO header follows the 128-byte AIF header: version, revision, name. */
+    if (kernel + 0x80u + 0x40u > dram_size) {
+        log_str("kernel: truncated 3DO header\n");
+        return -1;
+    }
+    if (h[0x94] == 0) {
+        log_str("kernel: invalid major version\n");
+        return -1;
+    }
+    {
+        const uint8_t *name = h + 0xC0;
+        uint32_t n = 0;
+        while (n < 32 && name[n] >= 0x20 && name[n] < 0x7F)
+            n++;
+        if (n == 0) {
+            log_str("kernel: missing name\n");
+            return -1;
+        }
+    }
+    log_str("kernel: header valid\n");
+    return 0;
 }

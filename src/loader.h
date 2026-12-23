@@ -7,6 +7,8 @@
 #include "disc.h"
 
 #define LOADER_MAX_COMPONENTS 8
+/* Banked exception stacks live at the top of DRAM (see start.S). */
+#define LOADER_STACK_RESERVE 0x00014000u
 
 typedef struct {
     uint32_t dest;
@@ -23,7 +25,12 @@ typedef struct {
 int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
                    LoadSet *set, uint32_t *first_dest);
 
-/* Zero the gaps between loaded components in ascending address order. */
-void loader_clear_gaps(LoadSet *set);
+/* Zero the gaps between loaded components in ascending address order,
+ * without touching the reserved stack area at the top of DRAM. */
+void loader_clear_gaps(LoadSet *set, uint32_t dram_size);
+
+/* Validate the kernel's AIF and 3DO headers before handoff. */
+int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
+                           uint32_t dram_size);
 
 #endif

@@ -8,6 +8,20 @@ disc and transfers control to it. This project implements that boot ROM. It
 does not contain Portfolio or provide an operating system of its own, and it
 does not include any proprietary BIOS, boot ROM or game data.
 
+## Design policy
+
+- Independent MIT firmware; not a copy of the retail BIOS.
+- **No RSA signature gate.** Signed and unsigned discs and Homebrew are all
+  accepted. This is a deliberate product decision (O-02), not a missing
+  feature. The BOOT ROM does not authenticate disc content and does not
+  provide Secure Boot; the RSA services are compatibility stubs that report
+  success. Data safety checks (bounds, overflow, header, transfer length,
+  corrupted data) are implemented independently of signature checking.
+- Targets real 3DO hardware and compatible machines. No emulator-specific
+  workarounds in the BIOS; emulator defects are fixed in the emulator.
+- 1 MiB ROM image. Kanji ROM is an external, optional asset.
+- Physical hardware is not available here: `HARDWARE_UNVERIFIED`.
+
 ## Status
 
 | Item | State |

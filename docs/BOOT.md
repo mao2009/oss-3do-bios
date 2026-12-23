@@ -147,10 +147,33 @@ Two records are published, matching the documented boot ROM contract:
 
 A zero subsystem terminates the table.
 
-## 9. Known gaps
+## 9. Dipir service inventory
+
+| Service | State | Classification |
+| --- | --- | --- |
+| `+00` dipir entry | returns -1; runtime disc re-entry not implemented | REQUIRED_UNIMPLEMENTED |
+| `+04` RSACheck | returns 1, no verification | INTENTIONAL_POLICY (O-02) |
+| `+08` GenRSACheck | returns 1, no verification | INTENTIONAL_POLICY (O-02) |
+| `+0C` QueryROMSysInfo | field frequency and display support; other tags -2 | COMPATIBILITY_STUB |
+| `+10` SetROMSysInfo | -2 | COMPATIBILITY_STUB (reference also -2) |
+| `+14` SectorECC | returns 0; the ECC ABI is not established | SPECIFICATION_UNKNOWN |
+| `+18` entry count | literal 11 | IMPLEMENTED |
+| `+1C` OpenRomFile | NULL | COMPATIBILITY_STUB |
+| `+20` ReadRomFile | 0 | COMPATIBILITY_STUB |
+| `+24` CloseRomFile | 0 | COMPATIBILITY_STUB |
+| `+28` Disc OS version | reads the kernel header | IMPLEMENTED |
+
+The boot ROM does **not** authenticate disc content. RSA stubs are a policy
+choice, not evidence of secure boot.
+
+## 10. Known gaps
 
 * The disc OS starts but crashes during early folio startup on 5DO; see
   `STATUS.md`.
 * Runtime disc re-entry / warm reset is not implemented.
 * Old-misc resident replacement at `0xC000` is not implemented.
 * Splash artwork from the disc is not displayed (the OSS logo is used).
+* Warm reset returns to the cold path; a pending disc swap does not continue
+  the running game.
+* Old-misc discs are not supported (the 0xC000 resident replacement is
+  absent).

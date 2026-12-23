@@ -82,6 +82,11 @@ SECTIONS
     . = ALIGN(4);
   } > rom
 
+  ASSERT(__resident_end <= 0x00003000, "resident blob overlaps the boot log")
+  ASSERT(0x00004000 <= 0x00005000, "boot log overlaps .bss")
+  ASSERT(__resident_load + __resident_size <= 0x0301F000,
+         "resident image overlaps the kernel placeholder")
+
   /DISCARD/ :
   {
     *(.ARM.exidx*)

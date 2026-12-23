@@ -128,6 +128,10 @@ void boot_main(uint32_t dram_size)
 
     log_reset();
     log_str("oss-3do-bios\n");
+    if (REG32(0x64) != 0) {
+        log_str("fatal: unrecognized MADAM MSYS memory configuration\n");
+        halt();
+    }
     log_kv("dram_size", dram_size);
 
     install_vectors();
@@ -172,7 +176,7 @@ void boot_main(uint32_t dram_size)
         log_char((char)label[i]);
     log_str("\n");
 
-    if (disc_read_romtags(first_block, tags, 64, &ntags) != 0)
+    if (disc_read_romtags(label_block + 1, tags, 64, &ntags) != 0)
         halt();
 
     for (i = 0; i < ntags; i++) {
@@ -209,11 +213,14 @@ void boot_main(uint32_t dram_size)
         halt();
     if (component_load(first_block, os_tag, dram_size, &set, &kernel_addr) != 0)
         halt();
-    loader_clear_gaps(&set);
+    loader_clear_gaps(&set, dram_size);
 
     REG32(BOOTDATA_ADDR) = 1;
     REG32(BOOTDATA_ADDR + 4) = LABEL_COPY_ADDR;
     REG32(BOOTDATA_ADDR + 8) = permissions;
+
+    if (loader_validate_kernel(kernel_addr, &set, dram_size) != 0)
+        halt();
 
     kernel_version = *(volatile uint8_t *)(kernel_addr + 0x94);
     kernel_revision = *(volatile uint8_t *)(kernel_addr + 0x95);

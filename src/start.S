@@ -45,7 +45,10 @@ rom_launcher:
     mov     r3, r3, lsr #2
     mov     r3, r3, lsl #20
 
-    @ Sanity: accept 1 MiB .. 8 MiB, else 2 MiB.
+    @ Sanity: accept 1 MiB .. 8 MiB.  An unknown configuration gets a safe
+    @ stack for early diagnostics but is flagged at 0x64 and never used as
+    @ a valid memory size.
+    mov     r5, #0
     cmp     r3, #0x00100000
     blo     .Lbadmem
     cmp     r3, #0x00800000
@@ -53,6 +56,7 @@ rom_launcher:
     b       .Lmemsize
 .Lbadmem:
     ldr     r3, =0x00200000
+    mov     r5, #1
 .Lmemsize:
     mov     r4, r3
 
@@ -76,6 +80,10 @@ rom_launcher:
     sub     sp, r4, #0x14000
     msr     cpsr_c, #0xD3          @ SVC
     sub     sp, r4, #16
+
+    @ Preserve the memory-configuration validity flag across the copy loop.
+    ldr     r0, =0x64
+    str     r5, [r0]
 
     @ Copy the resident blob from ROM to 0x200.
     ldr     r1, =__resident_load

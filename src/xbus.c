@@ -66,16 +66,19 @@ static int drain_status(uint32_t expected, uint32_t reply[4],
                         uint32_t *reply_len)
 {
     uint32_t raw[16];
-    uint32_t count = 0, need = 0, valid;
+    uint32_t count = 0, need = 0, valid, max_raw = 16;
     uint32_t packed = 0, decided = 0, idle = 0, i;
 
-    while (count < 16) {
+    while (count < max_raw) {
         if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
             raw[count++] = REG32(XBUS_CMDSTAT);
             idle = 0;
             if (!decided) {
                 packed = raw[0] > 0xFFu;
                 decided = 1;
+                /* Four reply bytes per access: at most four words fit in
+                 * the 16-byte canonical buffer. */
+                max_raw = packed ? 4u : 16u;
                 if (expected)
                     need = packed ? (expected + 3u) / 4u : expected;
             }
@@ -102,6 +105,11 @@ static int drain_status(uint32_t expected, uint32_t reply[4],
         *reply_len = count;
     }
     valid = *reply_len;
+    if (valid > 16) {
+        /* Cannot happen with max_raw, but never report more than stored. */
+        *reply_len = 16;
+        valid = 16;
+    }
     if (expected && valid < expected)
         return -1;
     return (int)valid;

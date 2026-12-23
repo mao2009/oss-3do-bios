@@ -4,14 +4,21 @@
 # The ARM toolchain is expected as arm-none-eabi-* on PATH.  On this host a
 # user-local toolchain lives in ~/.local/arm-toolchain/usr/bin.
 
-TOOLCHAIN ?= $(HOME)/.local/arm-toolchain/usr/bin
+# The ARM toolchain is taken from PATH by default.  Override with
+#   make TOOLCHAIN=/path/to/bin CROSS=arm-none-eabi-
+TOOLCHAIN ?=
 CROSS     ?= arm-none-eabi-
-CC        := $(TOOLCHAIN)/$(CROSS)gcc
-AS        := $(TOOLCHAIN)/$(CROSS)gcc
-OBJCOPY   := $(TOOLCHAIN)/$(CROSS)objcopy
-OBJDUMP   := $(TOOLCHAIN)/$(CROSS)objdump
-NM        := $(TOOLCHAIN)/$(CROSS)nm
-SIZE      := $(TOOLCHAIN)/$(CROSS)size
+ifeq ($(TOOLCHAIN),)
+ARM_BIN   :=
+else
+ARM_BIN   := $(TOOLCHAIN)/
+endif
+CC        := $(ARM_BIN)$(CROSS)gcc
+AS        := $(ARM_BIN)$(CROSS)gcc
+OBJCOPY   := $(ARM_BIN)$(CROSS)objcopy
+OBJDUMP   := $(ARM_BIN)$(CROSS)objdump
+NM        := $(ARM_BIN)$(CROSS)nm
+SIZE      := $(ARM_BIN)$(CROSS)size
 
 BUILD     := build
 TARGET    := $(BUILD)/oss-3do-bios
@@ -41,6 +48,15 @@ $(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/
 	    tests/host/test_disc_parse.c src/disc_parse.c -o $@
 
 test: test-host test-rom test-privacy
+test-sanitize: | $(BUILD)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
+	    -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    tests/host/test_disc_parse.c src/disc_parse.c -o $(BUILD)/test_san
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
+	    -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    tests/host/fuzz_disc_parse.c src/disc_parse.c -o $(BUILD)/fuzz_san
+	./$(BUILD)/test_san
+	./$(BUILD)/fuzz_san
 
 test-host: $(TEST_BIN)
 	./$(TEST_BIN)
@@ -71,7 +87,7 @@ $(BUILD)/romtags.o: src/romtags.S | $(BUILD)
 $(TARGET).elf: $(SOBJ) ld/rom.ld
 	$(CC) $(ARCHFLAGS) $(LDFLAGS) -o $@ $(SOBJ)
 
-$(TARGET).bin: $(TARGET).elf
+$(TARGET).bin: $(TARGET).elf tools/pad_rom.py tools/check_isa.py
 	$(OBJCOPY) -O binary $< $@.raw
 	@python3 tools/pad_rom.py $@.raw $@ $(ROM_SIZE)
 	@python3 tools/check_isa.py $(OBJDUMP) $<
@@ -89,4 +105,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test test-host test-rom test-privacy
+.PHONY: all size disasm clean test test-host test-rom test-privacy test-sanitize

@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 3). ROM SHA-256:
-`e4c823ed870b50ff35c7fea8f026535996eeea163983455587d204cc5825c1c9`
-(26,008 bytes used of 1 MiB).
+Date: 2026-12-23 (round 4). ROM SHA-256:
+`22a16ce73206568b008cdfdd826147fdd6c6f9f9189d9cfada27b5724b1cd7dc`
+(27,612 bytes used of 1 MiB, reproducible build).
 
 ## Verified
 
@@ -56,6 +56,30 @@ the game on 5DO.
 | Privacy | current files use `GAME-A` identifiers and no personal paths; `tools/privacy_check.py` in `make test` |
 | RePlay3DO | after fixing missing MEI commands (0x02/0x85/0x09, unknown-command error reply) the disc OS now boots through eventbroker; next blocker is multi-sector CD data consistency (the OS's volume metadata is repaired, not shell/game startup) |
 | Disc swap | 5DO swapped to Disc 2 at frame 33500; the game stayed at the insert-disc prompt, consistent with the still-unimplemented dipir runtime re-entry |
+
+## Round 4
+
+| Item | Result |
+| --- | --- |
+| R-08 spin-up | command result checked, re-polled, explicit error/door/no-disc states, bounded retries |
+| R-09 MSF/TOC | track number, MSF ranges, disc end MSF and reply lengths validated |
+| R-10 label/RomTag base | RomTag block is the validated label block + 1 (track start kept separate) |
+| R-11 build | toolchain from PATH by default (`TOOLCHAIN`/`CROSS` override), ISA script tracked as a dependency, reproducible ROM verified |
+| R-12 reply length | packed replies bounded to the 16-byte canonical buffer; length never exceeds stored bytes |
+| R-13 FIFO width | fill-level based; 1-byte model verified on 5DO and RePlay3DO, 4-byte model implemented but not re-verified this round |
+| R-14 memory map | loader rejects destinations in the banked-stack reserve; gap clearing stops at it; linker ASSERTs for resident/log/BSS/placeholder |
+| R-15 kernel header | AIF SWI word, 3DO version, name and loaded-range coverage validated before handoff |
+| R-16 DRAM size | unrecognized MSYS now halts with a diagnostic instead of silently assuming 2 MiB |
+| R-18 NTSC/PAL | detect_timing and QueryROMSysInfo share the cached value; 60/50 Hz and display-support tags |
+| R-19 SectorECC | ABI still unknown; remains a documented stub returning 0 (not claimed as ECC) |
+| R-20 docs | README policy (MIT, no RSA gate, Homebrew, real hardware), boot contract and stub inventory updated |
+| ASan/UBSan + fuzz | `make test-sanitize`: unit tests and 200k random sectors pass |
+
+RePlay3DO: the disc OS now reaches eventbroker with this ROM. The next blocker is
+after eventbroker: the CPU ends at the IRQ vector with millions of unmapped reads,
+so the remaining defect is in the interrupt/device path, not the CD data path.
+Disc swap continuation and save/load remain unverified (dipir runtime re-entry is
+not implemented).
 
 ## Next steps
 

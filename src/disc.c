@@ -18,28 +18,64 @@ static void delay_50ms(void)
         ;
 }
 
-int disc_wait_ready(void)
+static int drive_status(uint32_t *status)
 {
     volatile uint32_t reply[4];
     uint32_t len = 0;
+
+    if (xbus_command(0x82000000u, 0, reply, &len) != 0 || len < 2)
+        return -1;
+    *status = xbus_reply_last_nonzero(reply, len);
+    return 0;
+}
+
+int disc_wait_ready(void)
+{
+    uint32_t status = 0;
     int tries;
 
     for (tries = 0; tries < 80; tries++) {
-        if (xbus_command(0x82000000u, 0, reply, &len) == 0 && len >= 2) {
-            uint32_t status = xbus_reply_last_nonzero(reply, len);
+        if (drive_status(&status) != 0) {
+            log_str("cd: status command failed\n");
+        } else {
             log_str("cd status ");
             log_hex(status);
             log_str("\n");
-            if ((status & 0x80) && (status & 0x40) && !(status & 0x10)) {
+            if (status & 0x10) {
+                log_str("cd: drive error\n");
+            } else if (!(status & 0x80)) {
+                log_str("cd: door open\n");
+            } else if (!(status & 0x40)) {
+                log_str("cd: no disc\n");
+            } else {
                 if (!(status & 0x20)) {
-                    log_str("cd spin-up\n");
-                    (void)xbus_command(0x02000000u, 0, reply, &len);
+                    volatile uint32_t srep[4];
+                    uint32_t slen = 0;
+                    log_str("cd: spin-up\n");
+                    if (xbus_command(0x02000000u, 0, srep, &slen) != 0) {
+                        log_str("cd: spin-up command failed\n");
+                    } else {
+                        uint32_t st = xbus_reply_last_nonzero(srep, slen);
+                        log_str("cd: spin-up status ");
+                        log_hex(st);
+                        log_str("\n");
+                        if (st & 0x10) {
+                            delay_50ms();
+                            continue;
+                        }
+                    }
+                    /* The drive becomes ready asynchronously: re-poll. */
+                    if (drive_status(&status) != 0)
+                        status = 0;
                 }
-                return 0;
+                if (status & 0x01)
+                    return 0;
+                log_str("cd: waiting for ready\n");
             }
         }
         delay_50ms();
     }
+    log_str("cd: drive not ready (timeout)\n");
     return -1;
 }
 
@@ -49,20 +85,37 @@ int disc_track_start(uint32_t *first_block)
     uint32_t len = 0;
 
     /* Disc information. */
-    if (xbus_command(0x8B000000u, 0, reply, &len) != 0 || len < 4) {
+    if (xbus_command(0x8B000000u, 0, reply, &len) != 0 || len < 7) {
         log_str("cd: disc info failed\n");
         return -1;
     }
-    log_str("cd info discid=");
-    log_hex(xbus_reply_byte(reply, 1));
-    log_str(" first=");
-    log_hex(xbus_reply_byte(reply, 2));
-    log_str(" last=");
-    log_hex(xbus_reply_byte(reply, 3));
-    log_str("\n");
-    if (xbus_reply_byte(reply, 2) != 1) {
-        log_str("cd: first track not 1\n");
-        return -1;
+    {
+        uint32_t em = xbus_reply_byte(reply, 4);
+        uint32_t es = xbus_reply_byte(reply, 5);
+        uint32_t ef = xbus_reply_byte(reply, 6);
+        log_str("cd info discid=");
+        log_hex(xbus_reply_byte(reply, 1));
+        log_str(" first=");
+        log_hex(xbus_reply_byte(reply, 2));
+        log_str(" last=");
+        log_hex(xbus_reply_byte(reply, 3));
+        log_str(" end=");
+        log_hex(em);
+        log_hex(es);
+        log_hex(ef);
+        log_str("\n");
+        if (xbus_reply_byte(reply, 2) != 1) {
+            log_str("cd: first track not 1\n");
+            return -1;
+        }
+        if (xbus_reply_byte(reply, 3) < 1) {
+            log_str("cd: no tracks\n");
+            return -1;
+        }
+        if (em > 99 || es > 59 || ef > 74) {
+            log_str("cd: invalid disc end MSF\n");
+            return -1;
+        }
     }
 
     /* Session information (multisession flag). */
@@ -97,6 +150,14 @@ int disc_track_start(uint32_t *first_block)
         log_hex(second);
         log_hex(frame);
         log_str("\n");
+        if (xbus_reply_byte(reply, 3) != 1) {
+            log_str("cd: TOC track mismatch\n");
+            return -1;
+        }
+        if (minute > 99 || second > 59 || frame > 74) {
+            log_str("cd: invalid track MSF\n");
+            return -1;
+        }
         if (!(addrctl & 0x04)) {
             log_str("cd: track 1 is not digital data\n");
             return -1;
@@ -109,6 +170,7 @@ int disc_track_start(uint32_t *first_block)
             log_str("cd: four-channel audio on track 1\n");
             return -1;
         }
+        /* Binary MSF components (not BCD), per the MEI protocol. */
         *first_block = minute * 4500u + second * 75u + frame;
     }
     log_kvhex("cd first_block", *first_block);
@@ -139,13 +201,13 @@ int disc_find_label(uint32_t first_block, uint8_t label[DISC_LABEL_SIZE],
     return -1;
 }
 
-int disc_read_romtags(uint32_t first_block, RomTag *tags, uint32_t max_tags,
+int disc_read_romtags(uint32_t table_block, RomTag *tags, uint32_t max_tags,
                       uint32_t *count)
 {
     uint32_t i;
     int n;
 
-    if (xbus_read_block(first_block + 1, sector_buf) != 0) {
+    if (xbus_read_block(table_block, sector_buf) != 0) {
         log_str("cd: RomTag read failed\n");
         return -1;
     }
