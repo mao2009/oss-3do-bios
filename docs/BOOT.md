@@ -138,39 +138,6 @@ device reset succeeds.
 re-attach (for example after a disc change) goes through the same recovery
 path as any other fault.
 
-### DIPIR media access and warm resume
-
-A media access is latched by CLIO when the XBUS poll register is written,
-*before* the write-one-to-clear update of the media-access bit.  The latched
-`DIPIR CURRENT` bit (DIPIR1/2 at CLIO `0x410`/`0x414`) makes CLIO block FIFO
-command/data accesses to that unit; poll accesses stay allowed.  The
-acknowledgement in `xbus_media_ack_locked()` can therefore leave CURRENT set,
-and a following FIFO write would take a data abort.
-
-The ROM handles this with the documented CLIO DIPIR reset: it writes
-`0x30` (soft reset + clear DIPIR) to CSTAT, then re-selects the unit and
-re-acknowledges media access because the reset also resets the XBUS
-interface.  The reset converts each CURRENT latch to its before-reset form
-and asserts the ARM reset input while preserving the interrupted
-`CPSR`/`PC` in `SPSR_svc`/`R14_svc` and leaving DRAM intact.
-`xbus_dipir_reset()` publishes its continuation at boot cell `0x40`; the
-reset vector resumes there only when all of the following hold:
-
-* `[0x34] == 0xB00710AD` (published by the cold path),
-* CSTAT has the DIPIR-reset bit `0x40`,
-* `[0x40]` is inside `0x03000000..0x0301F000` (the boot ROM mapping),
-* `SPSR_svc` describes a supervisor-mode context.
-
-The cell is cleared before the jump, so the resume information is one-shot.
-The continuation uses only r0-r3, clears the CSTAT reason bit, and restores
-the interrupted CPSR with `movs pc, r0`.  DRAM, SP and r4-r11 survive the
-soft reset.  If a machine does not model the reset input, the write falls
-through and the helper returns normally.
-
-This runs for every media-access acknowledgement (attach and recovery).
-Runtime disc re-entry and the general warm-reset contract remain separate
-gaps.
-
 ## 4. Disc discovery and OS selection
 
 1. Poll drive status until door closed, disc present and no error; spin up
