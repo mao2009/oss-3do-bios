@@ -15,6 +15,9 @@
 #define DIPIR_DEVICE_MASK   0x00FFu
 #define DIPIR_BEFORE_RESET  0x4000u
 #define DIPIR_CURRENT       0x8000u
+/* Both 16-bit fields of a 32-bit DIPIR register: the upper field holds the
+ * same bits shifted by 16, so a CURRENT in either half blocks FIFO access. */
+#define DIPIR_CURRENT_BOTH  (DIPIR_CURRENT | (DIPIR_CURRENT << 16))
 
 /* One 16-bit latch field. */
 struct dipir_field {

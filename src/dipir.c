@@ -33,8 +33,8 @@ void dipir_decode(uint32_t dipir1, uint32_t dipir2, struct dipir_latches *out)
 int dipir_current_pending(uint32_t dipir1, uint32_t dipir2)
 {
     /* A CURRENT record can sit in either half of either register. */
-    return ((dipir1 & (DIPIR_CURRENT | (DIPIR_CURRENT << 16))) != 0) ||
-           ((dipir2 & (DIPIR_CURRENT | (DIPIR_CURRENT << 16))) != 0);
+    return ((dipir1 & DIPIR_CURRENT_BOTH) != 0) ||
+           ((dipir2 & DIPIR_CURRENT_BOTH) != 0);
 }
 
 int dipir_media_activity(uint32_t dipir1, uint32_t dipir2)

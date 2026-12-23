@@ -104,6 +104,21 @@ budget decides when the path is declared failed.  No transfer is retried
 forever or completed with zero fill; a short data phase cannot be detected, so
 the driver does not claim content correctness.
 
+### Content-integrity limits (R17-04 / CR16-06)
+
+These are distinct properties and only the first two are provided:
+
+| Property | Status |
+| --- | --- |
+| Transfer framing (opcode, status position, error bit, bounded idle window) | guaranteed by the driver and host-tested |
+| Transfer byte count for a completed reply | guaranteed: exactly one sector is consumed, and a missing status reply or extra bytes fail the transfer |
+| Data content integrity | **not guaranteed**: the cooked stream carries no checksum |
+| EDC/ECC verification | **unavailable**: the MEI READ stream is cooked user data (no sync, header, EDC or ECC) |
+| Emulator POLL model | 5DO level-holds `POLL_DATA_VALID` after consumption; RePlay3DO has a different READ/FIFO behaviour (see `REPLAY3DO-HANDOFF.md`). A model difference is not a driver guarantee. |
+| Real protocol guarantee range | the MEI reply gives framing, length and a status byte; there is no transfer id and no content checksum, so a short data phase filled to length, or an equal-length zero fill, is indistinguishable at this layer |
+
+A strict read after an abandoned transfer can only prove alignment when the stream carries an address header (raw mode); for cooked data it refuses instead of guessing.  The driver therefore never zero-fills and never claims content correctness.  Whether this residual content-integrity limit is acceptable for the product is an Owner decision and is **not yet given**; it is recorded here as a known constraint, not as a fix.
+
 ### Transfer state model
 
 The data path has one explicit state (`src/xbus.c`): `IDLE`,
@@ -154,9 +169,31 @@ masked (the XBUS critical-section state), and `xbus_exit()` restores the
 caller's saved CPSR afterwards.  DRAM is never cleared on this path.  The
 survival of registers, stack contents and the boot cells across the reset is
 emulator-modeled behaviour, not an ARM architectural guarantee, and remains
-`HARDWARE_UNVERIFIED`.  The warm-resume assembly is covered by emulator boot,
-not by a host test; the warm path touches only r0-r3, so r4-r11 of the
-interrupted context are preserved.
+`HARDWARE_UNVERIFIED`.  The warm-resume assembly is covered by emulator boot
+and by `tools/test_warm_resume_source.py` (a source-contract test: every
+rejection condition must still branch to the cold path, and the one-shot
+cells must still be consumed only after validation).  It is not covered by an
+executable host test, because the host harness has no ARM core or MMIO.  The
+warm path touches only r0-r3, so r4-r11 of the interrupted context are
+preserved.
+
+#### CLIO configuration across a DIPIR reset (R17-01)
+
+The CLIO reset above is a soft reset with the DIPIR-clear bit, not a power-on
+reset.  On the reference CLIO model (opera-libretro `opera_clio.c`,
+`opera_3do_dipir_reset`) it resets the ARM core and the XBUS controller and
+converts each DIPIR latch record; the CLIO configuration registers
+(`ADBIO` at `0x84`, the timers and `TIM_SLACK` at `0x220`) are not cleared
+(`opera_clio_soft_reset(1)` touches only the DIPIR latches; the full
+`opera_clio_reset()` is the power-on path).  Re-applying `ADBIO`/`TIM_SLACK`
+after every recovery is therefore not required by the available evidence,
+and doing it from the XBUS driver would overwrite the disc OS's own
+configuration after handoff.  `boot_main` still re-applies them after
+`xbus_attach()` as a cheap defence, and restores its saved values before
+handoff.  Real hardware is `HARDWARE_UNVERIFIED`: if a CLIO reset there also
+cleared these registers, the boot-time re-application covers attach but not a
+later recovery, so this stays a recorded residual risk rather than a claimed
+fix.
 
 ### Reset and abandoned transfers
 

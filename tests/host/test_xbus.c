@@ -52,6 +52,9 @@ static uint32_t media_bits; /* POLL_MEDIA / POLL_MEDIA_ACCESS */
  * consumes one assertion and latches a DIPIR CURRENT record while it holds,
  * exactly like the CLIO (latched before the write-one-to-clear update). */
 static uint32_t media_assertions;
+/* Which 16-bit field the media-access latch is recorded in: 0 for the lower
+ * half of DIPIR1/DIPIR2, 16 for the upper half. */
+static uint32_t media_latch_shift;
 static uint8_t cmd_bytes[256];
 static uint32_t cmd_len;
 static uint8_t delayed[64];
@@ -109,17 +112,18 @@ static void latch_media(uint32_t unit)
 {
     uint32_t *d1 = (uint32_t *)&xb[(XBUS_DIPIR1 - PAGE_BASE) / 4];
     uint32_t *d2 = (uint32_t *)&xb[(XBUS_DIPIR2 - PAGE_BASE) / 4];
-    uint32_t record = DIPIR_CURRENT | (unit & DIPIR_DEVICE_MASK);
+    uint32_t current = DIPIR_CURRENT << media_latch_shift;
+    uint32_t mask = DIPIR_DEVICE_MASK << media_latch_shift;
+    uint32_t record = (DIPIR_CURRENT | (unit & DIPIR_DEVICE_MASK)) <<
+                      media_latch_shift;
 
-    if ((*d1 & DIPIR_CURRENT) &&
-        ((*d1 & DIPIR_DEVICE_MASK) == (unit & DIPIR_DEVICE_MASK)))
+    if ((*d1 & current) && ((*d1 & mask) == (record & mask)))
         return;
-    if ((*d2 & DIPIR_CURRENT) &&
-        ((*d2 & DIPIR_DEVICE_MASK) == (unit & DIPIR_DEVICE_MASK)))
+    if ((*d2 & current) && ((*d2 & mask) == (record & mask)))
         return;
-    if (!(*d1 & DIPIR_CURRENT))
+    if (!(*d1 & current))
         *d1 = record;
-    else if (!(*d2 & DIPIR_CURRENT))
+    else if (!(*d2 & current))
         *d2 = record;
 }
 
@@ -426,6 +430,7 @@ static void fake_reset(void)
     data_announced = data_held = 0;
     media_bits = 0;
     media_assertions = 0;
+    media_latch_shift = 0;
     cmd_len = 0;
     delayed_active = 0;
     delayed_len = delayed_after = 0;
@@ -833,7 +838,7 @@ static void test_media_ack_clears_dipir(void)
 {
     fake_reset();
     media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
-    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = XBUS_DIPIR_CURRENT;
+    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = DIPIR_CURRENT_BOTH;
     update_poll();
     CHECK(xbus_attach() == 0);
     CHECK(dipir_reset_calls == 1);
@@ -843,7 +848,7 @@ static void test_media_ack_clears_dipir(void)
     /* Each DIPIR register has two 16-bit fields; the upper CURRENT counts. */
     fake_reset();
     media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
-    xb[(XBUS_DIPIR2 - PAGE_BASE) / 4] = 0x80000000u;
+    xb[(XBUS_DIPIR2 - PAGE_BASE) / 4] = DIPIR_CURRENT << 16;
     update_poll();
     CHECK(xbus_attach() == 0);
     CHECK(dipir_reset_calls == 1);
@@ -852,7 +857,7 @@ static void test_media_ack_clears_dipir(void)
      * instead of letting the next FIFO access take a data abort. */
     fake_reset();
     media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
-    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = 0x8000u;
+    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = DIPIR_CURRENT;
     dipir_reset_clears = 0;
     CHECK(xbus_attach() != 0);
 
@@ -877,6 +882,76 @@ static void test_media_ack_relatch_is_cleared(void)
     CHECK(dipir_reset_calls == 2);
     CHECK(!dipir_current_pending(xb[(XBUS_DIPIR1 - PAGE_BASE) / 4],
                                  xb[(XBUS_DIPIR2 - PAGE_BASE) / 4]));
+}
+
+/* The upper 16-bit field of either register latches and relatches exactly
+ * like the lower one, so the bounded clear must cover it too. */
+static void test_media_ack_relatch_upper_field(void)
+{
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    media_assertions = 2;
+    media_latch_shift = 16;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(dipir_reset_calls == 2);
+    CHECK(!dipir_current_pending(xb[(XBUS_DIPIR1 - PAGE_BASE) / 4],
+                                 xb[(XBUS_DIPIR2 - PAGE_BASE) / 4]));
+    CHECK((xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] & (DIPIR_CURRENT << 16)) == 0);
+    CHECK((xb[(XBUS_DIPIR2 - PAGE_BASE) / 4] & (DIPIR_CURRENT << 16)) == 0);
+}
+
+/* All four fields CURRENT at once, with a relatch on top: the clear is
+ * bounded and the bus ends usable, not latched. */
+static void test_media_ack_relatch_multiple_fields(void)
+{
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    media_assertions = 2;
+    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = DIPIR_CURRENT_BOTH;
+    xb[(XBUS_DIPIR2 - PAGE_BASE) / 4] = DIPIR_CURRENT_BOTH;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(dipir_reset_calls == 2);
+    CHECK(!dipir_current_pending(xb[(XBUS_DIPIR1 - PAGE_BASE) / 4],
+                                 xb[(XBUS_DIPIR2 - PAGE_BASE) / 4]));
+}
+
+/* A drive that keeps asserting media access is acknowledged only the bounded
+ * number of times; the final clear is not acknowledged again.  The latch is
+ * gone and the bus is usable. */
+static void test_media_ack_relatch_bounded(void)
+{
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    media_assertions = 3;
+    media_latch_shift = 16;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    /* At most XBUS_DIPIR_ACK_ATTEMPTS acknowledged rounds and one final
+     * unacknowledged clear; the initial acknowledgement is not a reset. */
+    CHECK(dipir_reset_calls == 3);
+    CHECK(!dipir_current_pending(xb[(XBUS_DIPIR1 - PAGE_BASE) / 4],
+                                 xb[(XBUS_DIPIR2 - PAGE_BASE) / 4]));
+}
+
+/* A latch that survives every bounded reset is reported as failed framing
+ * instead of being retried forever. */
+static void test_media_ack_relatch_persistent_fails(void)
+{
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    media_assertions = 100;
+    media_latch_shift = 16;
+    dipir_reset_clears = 0;
+    update_poll();
+    CHECK(xbus_attach() != 0);
+    CHECK(xbus_sync == XBUS_SYNC_FAILED);
+    /* Two bounded acknowledgement rounds (attach + recovery) at most. */
+    CHECK(dipir_reset_calls <= 6);
 }
 
 /* ---- sector-read tests ----------------------------------------------- */
@@ -1608,7 +1683,7 @@ static void test_recovery_clears_dipir_and_reselects(void)
 {
     fake_reset();
     xb[REG_SEL_INDEX] = 3;
-    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = XBUS_DIPIR_CURRENT;
+    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = DIPIR_CURRENT_BOTH;
     /* Leave an abandoned transfer so recovery takes the reset path. */
     CHECK(xbus_read_block(0, (uint8_t[XBUS_SECTOR_SIZE]){ 0 }) == -2);
     CHECK(xbus_recover() == 0);
@@ -1706,6 +1781,10 @@ int main(void)
     test_attach_drain_limit();
     test_media_ack_clears_dipir();
     test_media_ack_relatch_is_cleared();
+    test_media_ack_relatch_upper_field();
+    test_media_ack_relatch_multiple_fields();
+    test_media_ack_relatch_bounded();
+    test_media_ack_relatch_persistent_fails();
 
     /* Sector data / state model */
     test_sector_read_and_level_held_data();

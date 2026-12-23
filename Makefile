@@ -99,7 +99,10 @@ test-sanitize: | $(BUILD)
 	./$(BUILD)/test_dipir_san
 	./$(BUILD)/fuzz_san
 
-test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus $(TEST_BIN5)
+test-warm-resume:
+	python3 tools/test_warm_resume_source.py
+
+test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus $(TEST_BIN5) test-warm-resume
 	./$(TEST_BIN)
 	./$(TEST_BIN2)
 	./$(TEST_BIN3)

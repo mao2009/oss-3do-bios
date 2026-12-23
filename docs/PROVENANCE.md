@@ -42,5 +42,8 @@ branding); see `SPLASH.md`.
 
 * The 3DO name and its compatibility implications are an Owner/legal
   question, not resolved by this document.
+* `LICENSE` says "Copyright (c) 2026 loach" while this document, the logo
+  asset and `README.md` name `mao2009`.  Which holder is correct is an Owner
+  decision; no holder is changed by guesswork here.
 * RePlay3DO's own license is an Owner decision tracked in that project; this
   document does not change it.
