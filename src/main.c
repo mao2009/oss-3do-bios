@@ -136,8 +136,12 @@ int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
     uint32_t cpsr = dipir_cpsr();
     volatile uint32_t *slot = dipir_slot(cpsr);
-    uint32_t lr = slot[0];
     uint32_t lock = dipir_lock();
+    /* Read the recorded return address with IRQ masked.  The resident entry
+     * writes it before calling here, so a nested IRQ dipir call could still
+     * have overwritten it; this is a best-effort diagnostic, never ABI
+     * state. */
+    uint32_t lr = slot[0];
 
     slot[1]++;
     dipir_unlock(lock);

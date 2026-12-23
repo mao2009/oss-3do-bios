@@ -31,8 +31,11 @@ over low memory. The reset word jumps to the permanent ROM mapping at
 | `0x34` | sentinel `0xB00710AD` |
 | `0x38` | timing family (0 NTSC, 1 PAL) |
 | `0x3C` | overlay release scratch |
-| `0x40` | pending resident reset continuation |
+| `0x40` | pending resident reset continuation (one-shot) |
+| `0x44` | expected return address for the pending resume (one-shot) |
+| `0x48` | interrupted CPSR saved before the CLIO reset (one-shot) |
 | `0x60` | decoded DRAM size (private) |
+| `0x64` | memory configuration not recognised (non-zero means invalid) |
 | `0x68` | early exception marker (`0xE00000NN`) |
 | `0x6C` | early exception return address |
 | `0x70` | early exception SPSR |
@@ -126,29 +129,34 @@ the CLIO reset (`CSTAT = 0x30`: soft reset | clear DIPIR), re-selects MEI
 unit 0 and re-establishes FIFO framing afterwards.
 
 The CLIO reset asserts the ARM reset input but keeps DRAM and the interrupted
-context.  `xbus_dipir_reset()` publishes its continuation at boot cell `0x40`
-and the reset entry resumes it when boot cell `0x34` holds `0xB00710AD`, the
-CSTAT DIPIR reset reason bit (`0x40`) is set, the continuation lies inside the
-boot ROM and `SPSR_svc` has a supervisor mode field.  The continuation clears
-the cell, writes `CSTAT = 0x20` (the write-0-to-clear status bits on the
-reference model; `HARDWARE_UNVERIFIED`) and returns with `mov pc, lr`.  It
-does not restore CPSR from `SPSR_svc`: a reset is not an exception entry, so
-the CPU is already in SVC with IRQ/FIQ masked (the XBUS critical-section
-state), and `xbus_exit()` restores the caller's saved CPSR afterwards.  The
-`SPSR_svc` mode check is therefore only a heuristic that rejects a resume
-after a context the entry cannot safely return to.  DRAM is never cleared on
-this path.  The preservation and content of `SPSR_svc`/`R14_svc` across the
-reset are emulator-modeled behaviour, not an ARM architectural guarantee,
-and remain `HARDWARE_UNVERIFIED`.  The warm-resume assembly itself is covered
-by emulator boot, not by a host test.
+context.  `xbus_dipir_reset()` publishes its continuation at boot cell `0x40`,
+the expected return address at `0x44` and the interrupted CPSR at `0x48`
+(a reset does not define `SPSR`, so nothing is inferred from it), then writes
+`CSTAT = 0x30`.  The reset entry resumes only when all of the following hold:
 
-The continuation must be the canonical `xbus_dipir_resume` label
-(word-aligned), and the preserved SVC stack pointer must lie inside DRAM;
-stale resume information is cleared on the cold path.  The warm path touches
-only r0-r3, so r4-r11 of the interrupted context are preserved.  The SPSR mode
-check is a heuristic: a reset does not define SPSR_svc, so it can reject but
-cannot prove the interrupted mode.  The stack bound uses the DRAM size cell
-written by the previous boot.
+* boot cell `0x34` holds `0xB00710AD` and the CSTAT DIPIR reset reason bit
+  (`0x40`) is set;
+* the memory configuration was recognised (`0x64` is zero);
+* the continuation is exactly the canonical `xbus_dipir_resume` label and is
+  word-aligned;
+* the preserved SVC stack pointer is word-aligned, at least `0x10000`, below
+  the DRAM size recorded at `0x60`, that size is 1-8 MiB and it matches the
+  size decoded from MADAM MSYS;
+* the saved CPSR at `0x48` describes a supervisor context.
+
+Anything else takes the cold path, which clears `0x40`/`0x44`/`0x48`.  On the
+resume path `xbus_dipir_resume` pops the return address, requires it to equal
+`0x44`, be word-aligned and lie inside the executable boot ROM, clears the
+one-shot cells, writes `CSTAT = 0x20` (the write-0-to-clear status bits on the
+reference model; `HARDWARE_UNVERIFIED`) and branches with `mov pc, r0`.  CPSR
+is not restored from `SPSR_svc`: the CPU is already in SVC with IRQ/FIQ
+masked (the XBUS critical-section state), and `xbus_exit()` restores the
+caller's saved CPSR afterwards.  DRAM is never cleared on this path.  The
+survival of registers, stack contents and the boot cells across the reset is
+emulator-modeled behaviour, not an ARM architectural guarantee, and remains
+`HARDWARE_UNVERIFIED`.  The warm-resume assembly is covered by emulator boot,
+not by a host test; the warm path touches only r0-r3, so r4-r11 of the
+interrupted context are preserved.
 
 ### Reset and abandoned transfers
 
@@ -164,7 +172,9 @@ anything is committed. A stream shifted by stale bytes fails that test even
 when its byte count and status happen to line up. If the proof fails, the
 read is refused and a bounded recovery budget ends in `FAILED`; once the
 budget is exhausted, no device reset or command is issued until an explicit
-device reset succeeds.
+device reset succeeds.  In the production boot path `FAILED` is terminal: the
+boot flow stops with a diagnostic (the disc OS owns recovery after handoff),
+and `xbus_reset()` is only used by the host tests.
 
 `xbus_attach()` never forces `IDLE` and never clears that budget: a
 re-attach (for example after a disc change) goes through the same recovery

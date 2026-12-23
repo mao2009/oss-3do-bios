@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 14). ROM SHA-256:
-`e65f24160f8e234b96af93033afe7c77a7c0ca79627556374c01f175e90ec276`
-(35,604 bytes used of 1 MiB), built with the ARM toolchain from Ubuntu 24.04
+Date: 2026-12-23 (round 16). ROM SHA-256:
+`11967567aafee3b7178ee1b9e10cd69cb9fca9adbb5f2dcdf089e6bcc0060da3`
+(35,696 bytes used of 1 MiB), built with the ARM toolchain from Ubuntu 24.04
 (GCC 13.2.1, binutils 2.42).
 
 The ROM is reproducible with one toolchain, not across toolchains: a newer
@@ -262,9 +262,14 @@ machine (the investigation itself was done at `07bc02e`).
 | CR16-05 | FIXED | The `0x64` "memory configuration not recognised" flag refuses a warm resume |
 | CR16-06 | UNRESOLVED (content integrity) | Short data phases and equal-length zero fill cannot be detected while `POLL_DATA_VALID` is level-held; the driver guarantees framing only and never claims content correctness. The MEI stream is cooked user data, so EDC/ECC are unavailable |
 | CR16-07 | NOT_APPLICABLE (safety) | The existing recovery is bounded (budget), never reports success on failure, never zero-fills, and `FAILED` has no invalid transition (host tests). Full automatic recovery is out of scope and stays in the backlog |
-| CR16-08 | FIXED | The dipir diagnostic counters are incremented with IRQ masked and CPSR restored; FIQ has its own slot group |
+| CR16-08 | FIXED (diagnostic best effort) | The dipir diagnostic counters are incremented with IRQ masked and CPSR restored; the return-address cell is written by the resident entry before the lock, so it remains best-effort. FIQ has its own slot group |
 | CR16-09 | FIXED | `udivmod32` has a defined, terminating zero-divisor contract (quotient 0, remainder n) documented in `xbus.h` |
-| CR16-10 | FIXED | The stale "restores CPSR from SPSR" text was removed from `start.S` and the resume comments now match the implementation |
+| CR16-10 | FIXED | The stale "restores CPSR from SPSR" text was removed from `start.S` and `BOOT.md`; the resume description now matches the implementation |
+
+Residual risk recorded by the review: `0x28`/`0x60` are OS-owned cells, so the
+runtime Disc-OS-version range check is only as good as their contents; `FAILED`
+is terminal in the production boot path. Both are documented, not silently
+accepted as fixed.
 
 No new feature was implemented. Regression: 5DO disc OS + game boot, Opera (base core) disc OS + game, host tests, sanitizers, fuzz, BiosDevKit strict.
 

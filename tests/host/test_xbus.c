@@ -374,9 +374,11 @@ void log_kvhex(const char *k, uint32_t v) { (void)k; (void)v; }
 
 uint32_t udivmod32(uint32_t n, uint32_t d, uint32_t *rem)
 {
+    /* Same contract as the boot ROM assembly: a zero divisor is defined and
+     * terminating (quotient 0, remainder n). */
     if (d == 0) {
         if (rem)
-            *rem = 0;
+            *rem = n;
         return 0;
     }
     if (rem)
