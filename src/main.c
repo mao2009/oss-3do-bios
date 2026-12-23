@@ -114,13 +114,33 @@ static volatile uint32_t *dipir_slot(uint32_t cpsr)
     return &dipir_diag[(cpsr & 0x1Fu) == 0x11u ? 3 : 0];
 }
 
+/* The diagnostic counters are read-modify-write.  ARMv3 makes a single
+ * aligned word access atomic, not the increment, and an IRQ can preempt a
+ * dipir service.  FIQ has its own slot group, so masking IRQ is enough for
+ * the shared group.  The mask is restored exactly. */
+static uint32_t dipir_lock(void)
+{
+    uint32_t cpsr;
+
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr) :: "memory");
+    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr | 0x80u) : "memory");
+    return cpsr;
+}
+
+static void dipir_unlock(uint32_t cpsr)
+{
+    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
+}
+
 int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
     uint32_t cpsr = dipir_cpsr();
     volatile uint32_t *slot = dipir_slot(cpsr);
     uint32_t lr = slot[0];
+    uint32_t lock = dipir_lock();
 
     slot[1]++;
+    dipir_unlock(lock);
 
     /* The boot log is shared state.  FIQ can preempt a service, so the FIQ
      * slot only records and never logs.  Outside FIQ, require IRQ to be
@@ -155,12 +175,21 @@ uint32_t rom_disc_os_version(void)
     uint32_t dram = BOOT_DRAM_SIZE;
     uint8_t version, revision;
 
-    dipir_slot(dipir_cpsr())[2]++;
+    {
+        volatile uint32_t *slot = dipir_slot(dipir_cpsr());
+        uint32_t lock = dipir_lock();
+        slot[2]++;
+        dipir_unlock(lock);
+    }
     /* The cell is written by the boot ROM, but dipir runs after the disc OS
      * owns memory: never dereference it without both a lower and an upper
      * bound, and check the addition against the DRAM size instead of
      * wrapping (CR14-03). */
-    if (kernel < 0x00010000u)
+    if (kernel < 0x00010000u || (kernel & 3u) != 0)
+        return 0;
+    /* The size cell is private and may be stale after the OS took over:
+     * only a plausible, supported DRAM size keeps the range check honest. */
+    if (dram < 0x00100000u || dram > 0x00800000u)
         return 0;
     /* Reject a too-small limit before subtracting: the subtraction itself
      * would wrap in uint32_t. */

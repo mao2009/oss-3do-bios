@@ -251,6 +251,23 @@ machine (the investigation itself was done at `07bc02e`).
 | Unmodified Opera | Core `805ac21` = upstream base `ad9d717` + one commit that adds an OSS BIOS entry (13 lines in `libopera/opera_bios.c`, no XBUS/DIPIR change). It does not contain the Opera-side DIPIR fix. Core SHA-256 `4b197091c5ae026332c40ba7dd1f79087133dd826dfcdaec161908b04138854c` |
 | Game verification | Psychic Detective Disc 1: disc OS and FMV on Opera and 5DO. Multi-disc continuation, save/load, 10-minute scripted play and audio correctness are not verified |
 
+## Round 16 (quality convergence)
+
+| ID | Verdict | Evidence |
+| --- | --- | --- |
+| CR16-01 | FIXED | The warm path rejects a flagged memory configuration (`0x64`), requires a word-aligned SVC stack, bounds it by the recorded DRAM size (1-8 MiB) and cross-checks that size against MADAM MSYS before resuming |
+| CR16-02 | FIXED | The interrupted CPSR is saved explicitly at `0x48` before the reset; `SPSR_svc` is no longer consulted (a reset does not define it) |
+| CR16-03 | FIXED | `rom_disc_os_version` requires a word-aligned AIF pointer, a plausible DRAM size, rejects a too-small limit before subtracting, and checks the whole 2-byte read range |
+| CR16-04 | FIXED | The return address popped after the resume must equal the value published at `0x44`, be word-aligned and lie in the executable ROM; otherwise the safe cold path runs |
+| CR16-05 | FIXED | The `0x64` "memory configuration not recognised" flag refuses a warm resume |
+| CR16-06 | UNRESOLVED (content integrity) | Short data phases and equal-length zero fill cannot be detected while `POLL_DATA_VALID` is level-held; the driver guarantees framing only and never claims content correctness. The MEI stream is cooked user data, so EDC/ECC are unavailable |
+| CR16-07 | NOT_APPLICABLE (safety) | The existing recovery is bounded (budget), never reports success on failure, never zero-fills, and `FAILED` has no invalid transition (host tests). Full automatic recovery is out of scope and stays in the backlog |
+| CR16-08 | FIXED | The dipir diagnostic counters are incremented with IRQ masked and CPSR restored; FIQ has its own slot group |
+| CR16-09 | FIXED | `udivmod32` has a defined, terminating zero-divisor contract (quotient 0, remainder n) documented in `xbus.h` |
+| CR16-10 | FIXED | The stale "restores CPSR from SPSR" text was removed from `start.S` and the resume comments now match the implementation |
+
+No new feature was implemented. Regression: 5DO disc OS + game boot, Opera (base core) disc OS + game, host tests, sanitizers, fuzz, BiosDevKit strict.
+
 ## Next steps
 
 1. Drive the game through menus and confirm sustained gameplay, audio and

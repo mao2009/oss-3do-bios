@@ -58,23 +58,25 @@ rom_launcher:
     ldr     r1, [r0]
     tst     r1, #0x40
     beq     .Lcold_boot
+    @ An earlier boot flagged an unrecognised memory configuration.
+    ldr     r0, =0x64
+    ldr     r1, [r0]
+    cmp     r1, #0
+    bne     .Lcold_boot
+    @ Validity: only the canonical continuation label, word-aligned.
     ldr     r0, =0x40
     ldr     r1, [r0]
-    @ Validity: only the canonical continuation label, word-aligned.
     ldr     r2, =xbus_dipir_resume
     cmp     r1, r2
     bne     .Lcold_boot
     tst     r1, #3
     bne     .Lcold_boot
-    @ Validity: only a supervisor context may be resumed.
-    mrs     r2, spsr
-    and     r2, r2, #0x1F
-    cmp     r2, #0x13
-    bne     .Lcold_boot
-    @ Validity: the preserved SVC stack must be inside DRAM.  The size cell
-    @ (0x60) was written by the previous boot; a value outside the supported
-    @ range means the resume information cannot be trusted.
+    mov     r12, r1
+    @ Validity: the preserved SVC stack must be aligned and inside the DRAM
+    @ that the previous boot recorded (0x60) and that the hardware reports.
     mov     r2, sp
+    tst     r2, #3
+    bne     .Lcold_boot
     ldr     r3, =0x00010000
     cmp     r2, r3
     blo     .Lcold_boot
@@ -82,16 +84,50 @@ rom_launcher:
     ldr     r3, [r3]
     cmp     r3, r2
     bls     .Lcold_boot
-    mov     r2, #0
-    str     r2, [r0]
+    cmp     r3, #0x00100000
+    blo     .Lcold_boot
+    cmp     r3, #0x00800000
+    bhi     .Lcold_boot
+    @ Cross-check the recorded size against MADAM MSYS (the cold path's
+    @ decode, using only r0-r3).
+    ldr     r0, =0x03300004
+    ldr     r0, [r0]
+    and     r1, r0, #0x60
+    mov     r1, r1, lsr #4
+    mov     r2, #1
+    mov     r2, r2, lsl r1
+    and     r1, r0, #0x18
+    mov     r1, r1, lsr #2
     mov     r3, #1
-    mov     pc, r1
+    mov     r3, r3, lsl r1
+    add     r2, r2, r3
+    mov     r2, r2, lsr #2
+    mov     r2, r2, lsl #20
+    ldr     r3, =0x60
+    ldr     r3, [r3]
+    cmp     r3, r2
+    bne     .Lcold_boot
+    @ Validity: the interrupted context was SVC.  This is recorded explicitly
+    @ before the reset (0x48); SPSR is not defined by a reset.
+    ldr     r3, =0x48
+    ldr     r3, [r3]
+    and     r3, r3, #0x1F
+    cmp     r3, #0x13
+    bne     .Lcold_boot
+    @ Consume the one-shot information.
+    ldr     r0, =0x40
+    mov     r1, #0
+    str     r1, [r0]
+    mov     r3, #1
+    mov     pc, r12
 
 .Lcold_boot:
     @ Never leave stale resume information behind.
     ldr     r0, =0x40
     mov     r1, #0
     str     r1, [r0]
+    str     r1, [r0, #4]         @ 0x44 expected return address
+    str     r1, [r0, #8]         @ 0x48 interrupted CPSR
     @ Supervisor mode, IRQ and FIQ masked.
     msr     cpsr_c, #0xD3
 
@@ -222,13 +258,17 @@ rom_launcher:
 @ void xbus_dipir_reset(void)
 @
 @ Clear the XBUS DIPIR CURRENT latches through the CLIO reset (soft reset +
-@ clear DIPIR), then continue at 1f.  The reset asserts the ARM reset input;
-@ the reset entry recognises the published continuation at 0x40 and returns
-@ here with r3 = 1 and SPSR_svc intact.  An emulator that does not model the
-@ reset input simply falls through with r3 = 0.
+@ clear DIPIR), then continue at xbus_dipir_resume.  The reset asserts the ARM
+@ reset input; the reset entry recognises the published continuation at 0x40
+@ and returns here with r3 = 1.  An emulator that does not model the reset
+@ input simply falls through with r3 = 0.
 @
-@ Only SVC context is supported: the return restores CPSR from SPSR_svc.
-@ r4-r11 are untouched (callee-saved), r0-r3 are caller-clobbered.
+@ The reset does not define SPSR, so the interrupted CPSR, the expected return
+@ address and the DRAM size are published explicitly in boot cells 0x44/0x48
+@ (and 0x60 from the cold boot) and validated on the way back.
+@
+@ Only SVC context is supported.  r4-r11 are untouched (callee-saved), r0-r3
+@ are caller-clobbered.
 @
     .global xbus_dipir_reset
     .type xbus_dipir_reset, %function
@@ -238,6 +278,11 @@ xbus_dipir_reset:
     ldr     r0, =0x40
     ldr     r1, =xbus_dipir_resume
     str     r1, [r0]
+    ldr     r0, =0x44
+    str     lr, [r0]               @ expected return address
+    mrs     r1, cpsr
+    ldr     r0, =0x48
+    str     r1, [r0]               @ interrupted CPSR (explicit, not SPSR)
     ldr     r0, =0x03400028
     mov     r1, #0x30              @ soft reset | clear DIPIR
     str     r1, [r0]
@@ -256,8 +301,29 @@ xbus_dipir_resume:
     cmp     r3, #0
     beq     2f
     pop     {r0}
+    @ The restored return address must be the one published before the reset,
+    @ word-aligned and inside the executable boot ROM.  A corrupted stack can
+    @ therefore not branch anywhere else; a mismatch falls back to the safe
+    @ cold boot.
+    ldr     r1, =0x44
+    ldr     r1, [r1]
+    cmp     r0, r1
+    bne     .Lcold_boot
+    tst     r0, #3
+    bne     .Lcold_boot
+    ldr     r1, =0x03000000
+    cmp     r0, r1
+    blo     .Lcold_boot
+    ldr     r1, =0x0301F000
+    cmp     r0, r1
+    bhs     .Lcold_boot
+    @ Clear the one-shot context.
+    ldr     r1, =0x44
+    mov     r2, #0
+    str     r2, [r1]
+    str     r2, [r1, #4]
     @ Return to the continuation.  A reset is not an exception entry and does
-    @ not define SPSR_svc's content, so do not restore CPSR from it here: the
+    @ not define SPSR_svc's content, so CPSR is not restored from it here: the
     @ CPU is already in SVC with IRQ/FIQ masked (the XBUS critical-section
     @ state), and xbus_exit() restores the caller's saved CPSR afterwards.
     mov     pc, r0
@@ -317,6 +383,15 @@ early_trap_fiq:
     .global udivmod32
     .type udivmod32, %function
 udivmod32:
+    @ Defined contract for a zero divisor: quotient 0, remainder n.
+    @ Without this the repeated-subtraction loop below never terminates.
+    cmp     r1, #0
+    bne     3f
+    cmp     r2, #0
+    strne   r0, [r2]
+    mov     r0, #0
+    mov     pc, lr
+3:
     mov     r3, #0
 1:
     cmp     r0, r1

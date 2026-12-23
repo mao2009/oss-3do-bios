@@ -133,7 +133,8 @@ int xbus_reset(void);
  * is committed. */
 int xbus_recover(void);
 
-/* Software divide (the ARM60 has no divide instruction). */
+/* Software divide (the ARM60 has no divide instruction).  A zero divisor is
+ * defined and terminating: the quotient is 0 and *rem (when non-null) is n. */
 uint32_t udivmod32(uint32_t n, uint32_t d, uint32_t *rem);
 
 #endif
