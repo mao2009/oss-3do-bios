@@ -190,3 +190,41 @@ choice, not evidence of secure boot.
   the running game.
 * Old-misc discs are not supported (the 0xC000 resident replacement is
   absent).
+
+## 11. BiosDevKit validation gate
+
+`make test-biosdevkit` runs the 3DO profile of BiosDevKit (structural
+ROM/ELF validation, not emulation or hardware compatibility):
+
+```sh
+biosdevkit validate-3do --rom build/oss-3do-bios.bin \
+    --elf build/oss-3do-bios.elf --json
+```
+
+The gate is pinned to the 3DO-capable BiosDevKit commit
+`9aaa99dd771f9aeeb5ad2fed6a2bc958cfbd7885` (`mao2009/3do-platform`,
+`cargo build --release`). The binary is taken from `$BIOSDEVKIT` when set,
+otherwise from `~/src/BiosDevKit/target/release/biosdevkit`. When no binary
+is installed the gate prints `SKIP` and succeeds, so it is part of
+`make test`; when the validator is present, a non-zero exit fails the gate.
+The JSON report is printed in full, followed by a one-line summary.
+
+### The one WARN
+
+The current image reports:
+
+```
+WARN rom.vector_table: 1 installed, 6 unhandled, 1 literal slots; targets [03004E6C]
+```
+
+This is expected and benign for this boot ROM. At ROM offset 0 only the
+reset vector is installed (`LDR pc` through the literal at `0x4`, targeting
+`rom_launcher` at `0x03004E6C`); the other six exception words are zero. The
+real vector page is written at runtime by `install_vectors()` into the
+low 64 KiB DRAM page, replacing all eight entries with branches to the
+resident `vec_*` entry points. The warning therefore describes the
+first-stage ROM page, not the running system. Its only residual impact is
+that an exception taken before `install_vectors()` runs is not handled by a
+ROM trap handler; that window is unchanged by this gate. The WARN does not
+fail the validator (`summary: 28 pass, 0 fail, 1 warn, 0 skip`) and is not a
+hardware compatibility claim.

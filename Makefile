@@ -65,7 +65,7 @@ $(TEST_BIN4): tests/host/test_xbus.c src/xbus.c src/xbus.h src/mei_reply.c src/m
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_xbus.c src/mei_reply.c -o $@
 
-test: test-host test-rom test-privacy
+test: test-host test-rom test-privacy test-biosdevkit
 test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -101,6 +101,14 @@ test-rom: $(TARGET).bin
 
 test-privacy:
 	python3 tools/privacy_check.py
+
+# Optional structural validation with BiosDevKit's 3DO profile.  The gate is
+# pinned to the 3DO-capable commit recorded in tools/biosdevkit_gate.py and
+# prints SKIP (success) when the tool is not installed.
+BIOSDEVKIT ?=
+export BIOSDEVKIT
+test-biosdevkit: $(TARGET).bin $(TARGET).elf
+	python3 tools/biosdevkit_gate.py --rom $(TARGET).bin --elf $(TARGET).elf
 
 -include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d $(BUILD)/test_mei_reply.d $(BUILD)/test_loader.d
 
@@ -140,4 +148,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-sanitize
+.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-biosdevkit test-sanitize
