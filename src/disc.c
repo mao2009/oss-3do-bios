@@ -38,24 +38,13 @@ void disc_invalidate_media(void)
 /* Is the block range [first, first + count) inside the current media?
  * The disc-information end is treated as the last addressable block
  * (inclusive), matching the observed MEI reply; the range is rejected when
- * the end is unknown rather than assumed to be unbounded. */
+ * the end is unknown rather than assumed to be unbounded.  The shared
+ * validation lives in disc_parse.h so the loader applies the same rules. */
 int disc_range_ok(uint32_t first, uint32_t count)
 {
-    uint32_t end;
-
-    if (!disc_media_valid || count == 0 || disc_end_block == 0)
+    if (!disc_media_valid)
         return 0;
-    /* The boot data lives in track 1: both the track start and the disc end
-     * bound the range (a read below the track start is not a valid boot
-     * read even though the disc itself starts earlier). */
-    if (first < disc_track_first)
-        return 0;
-    if (first > disc_end_block)
-        return 0;
-    if (first > 0xFFFFFFFFu - (count - 1))
-        return 0;
-    end = first + count - 1;
-    return end <= disc_end_block;
+    return disc_range_valid(first, count, disc_track_first, disc_end_block);
 }
 
 static void delay_50ms(void)

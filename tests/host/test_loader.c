@@ -232,6 +232,14 @@ static void test_disc_range(void)
     check(component_load(TABLE_BLK, &tag, DRAM_SIZE, 0, &set, &first) == -1,
           "unknown disc end is rejected");
     check(set.count == 0, "no component recorded with unknown disc end");
+
+    /* first + count - 1 wrapping is rejected before any read.  The tag is
+     * 640 blocks (the whole staging capacity) at the top of the address
+     * space, so the final block wraps. */
+    tag.size = 0x140000u;
+    check(component_load(0xFFFFFD81u, &tag, DRAM_SIZE, 0xFFFFFFFFu, &set,
+                          &first) == -1, "wrapping sector range rejected");
+    check(set.count == 0, "no component recorded on a wrapping range");
 }
 
 static void put_branch(uint8_t *h, uint32_t i)
@@ -299,15 +307,44 @@ static void test_kernel_aif(void)
     put_branch(h, 0);
     put_branch(h, 1);
 
+    /* A branch with the reserved NV condition (0xF) is not a valid ARMv3
+     * branch, even though bits 27:25 look like a branch. */
+    put_be32(h + 8, 0xFB000000u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "NV-condition AIF branch rejected");
+    put_branch(h, 2);
+
+    /* Normal conditional branches (BNE, BEQ) remain accepted. */
+    put_be32(h + 0, 0x1A000000u);
+    put_be32(h + 4, 0x0A000000u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "conditional AIF branches accepted");
+    put_branch(h, 0);
+    put_branch(h, 1);
+
+    /* At least one real branch is still required: NOPs and zeros alone
+     * are not an entry point. */
+    put_be32(h + 0, 0xE1A00000u);
+    put_be32(h + 4, 0);
+    put_be32(h + 8, 0xE1A00000u);
+    put_be32(h + 12, 0);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "AIF without any branch rejected");
+    for (i = 0; i < 4; i++)
+        put_branch(h, i);
+
     /* A foreign word is still rejected. */
     put_be32(h + 8, 0xFFFFFFFFu);
     check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
           "foreign AIF header word rejected");
     put_branch(h, 2);
 
-    /* The decompressed image must not overlap another component (R-41). */
+    /* The decompressed image must not overlap another component (R-41).
+     * The kernel's own range is smaller than the expansion, so the second
+     * range is disjoint from it but inside the expanded image. */
+    set.ranges[0].size = 0x200;
     set.count = 2;
-    set.ranges[1].dest = 0x20200;
+    set.ranges[1].dest = 0x20300;
     set.ranges[1].size = 0x100;
     check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
           "expanded image overlapping another component rejected");
@@ -342,6 +379,126 @@ static void test_kernel_aif(void)
           "kernel outside the loaded components rejected");
 }
 
+/* RO/RW/ZI expansion boundaries and malformed LoadSet inputs. */
+static void test_kernel_expansion(void)
+{
+    const uint32_t k = 0x20000u;
+    const uint32_t usable = DRAM_SIZE - LOADER_STACK_RESERVE;
+    uint8_t *h = (uint8_t *)(uintptr_t)k;
+    LoadSet set;
+    uint32_t i;
+
+    memset(h, 0, 0x400);
+    for (i = 0; i < 4; i++)
+        put_branch(h, i);
+    put_be32(h + 0x10, 0xEF000011u);
+    put_be32(h + 0x14, 0x200u);
+    put_be32(h + 0x18, 0);
+    put_be32(h + 0x1C, 0x100u);
+    h[0x94] = 23;
+    memcpy(h + 0xC0, "Test", 4);
+
+    memset(&set, 0, sizeof(set));
+    set.count = 1;
+    set.ranges[0].dest = k;
+    set.ranges[0].size = 0x400;
+
+    /* RW overflow is rejected just like RO and ZI. */
+    put_be32(h + 0x18, 0xFFFFFFF0u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "overflowing RW rejected");
+    put_be32(h + 0x18, 0);
+
+    /* An image ending exactly at the staging window is accepted; four
+     * bytes more is rejected. */
+    put_be32(h + 0x1C, 0x80000u - 0x200u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "image ending exactly at staging accepted");
+    put_be32(h + 0x1C, 0x80000u - 0x200u + 4u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "image one block past staging rejected");
+
+    /* An image crossing into the stack reserve is rejected. */
+    put_be32(h + 0x1C, 0);
+    put_be32(h + 0x18, usable + 4u - k - 0x200u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "image into the stack reserve rejected");
+    put_be32(h + 0x18, 0);
+    put_be32(h + 0x1C, 0x100u);
+
+    /* A kernel in the resident page is not a valid address. */
+    check(loader_validate_kernel(0x1000u, &set, DRAM_SIZE) == -1,
+          "kernel in the resident page rejected");
+
+    /* Malformed LoadSets are rejected before indexing: too many ranges,
+     * a range wrapping the address space, a range in the resident page
+     * and overlapping ranges. */
+    set.count = LOADER_MAX_COMPONENTS + 1;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "oversized LoadSet rejected");
+
+    set.count = 1;
+    set.ranges[0].dest = usable - 0x1000u;
+    set.ranges[0].size = 0x2000u;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "wrapping LoadSet range rejected");
+
+    set.ranges[0].dest = 0x200u;
+    set.ranges[0].size = 0x1000u;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "resident LoadSet range rejected");
+
+    set.count = 2;
+    set.ranges[0].dest = k;
+    set.ranges[0].size = 0x400;
+    set.ranges[1].dest = k + 0x200u;
+    set.ranges[1].size = 0x100u;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "overlapping LoadSet ranges rejected");
+}
+
+/* Gap clearing stays inside usable DRAM and tolerates a malformed set. */
+static void test_clear_gaps(void)
+{
+    const uint32_t limit = DRAM_SIZE - LOADER_STACK_RESERVE;
+    LoadSet set;
+
+    memset(&set, 0, sizeof(set));
+    set.count = 2;
+    set.ranges[0].dest = 0x60000u;
+    set.ranges[0].size = 0x1000u;
+    set.ranges[1].dest = 0x40000u;
+    set.ranges[1].size = 0x1000u;
+
+    memset((void *)(uintptr_t)0x40000u, 0xAA, 0x30000);
+    loader_clear_gaps(&set, DRAM_SIZE);
+    check(set.ranges[0].dest == 0x40000u, "ranges sorted ascending");
+    check(all_pattern(0x40000u, 0x1000u, 0xAA), "first range untouched");
+    check(all_pattern(0x41000u, 0x1F000u, 0x00), "gap cleared");
+    check(all_pattern(0x60000u, 0x1000u, 0xAA), "second range untouched");
+
+    /* The reserved exception stacks above the usable limit stay intact. */
+    memset((void *)(uintptr_t)(limit - 0x1000u), 0xAA, 0x2000);
+    set.count = 2;
+    set.ranges[0].dest = limit - 0x2000u;
+    set.ranges[0].size = 0x1000u;
+    set.ranges[1].dest = limit;
+    set.ranges[1].size = 0;
+    loader_clear_gaps(&set, DRAM_SIZE);
+    check(all_pattern(limit - 0x1000u, 0x1000u, 0x00), "gap up to limit cleared");
+    check(all_pattern(limit, 0x1000u, 0xAA), "stack reserve untouched");
+
+    /* A malformed set is ignored instead of writing out of bounds. */
+    memset((void *)(uintptr_t)0x40000u, 0xAA, 0x1000);
+    set.count = LOADER_MAX_COMPONENTS + 1;
+    loader_clear_gaps(&set, DRAM_SIZE);
+    set.count = 1;
+    set.ranges[0].dest = 0x40000u;
+    set.ranges[0].size = 0xFFFFFFF0u;
+    loader_clear_gaps(&set, DRAM_SIZE);
+    check(all_pattern(0x40000u, 0x1000u, 0xAA), "invalid set leaves memory alone");
+}
+
 int main(void)
 {
     void *p;
@@ -365,6 +522,8 @@ int main(void)
     test_cumulative_misc_os();
     test_disc_range();
     test_kernel_aif();
+    test_kernel_expansion();
+    test_clear_gaps();
 
     printf("loader tests: PASS\n");
     return 0;
