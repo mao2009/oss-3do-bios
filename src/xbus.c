@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #include "xbus.h"
 #include "hw.h"
 #include "log.h"

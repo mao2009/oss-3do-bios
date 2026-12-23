@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* oss-3do-bios boot flow.
  *
  * Responsibilities kept deliberately narrow: initialize the machine just

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 #!/usr/bin/env python3
 """Pad a raw ROM image to the fixed 3DO boot ROM size."""
 import sys

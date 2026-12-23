@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Minimal early boot log written to a fixed DRAM buffer.
  *
  * The buffer survives until the disc OS reuses low memory, so a RAM dump

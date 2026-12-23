@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* 3DO CD-ROM disc discovery and label/RomTag parsing. */
 #ifndef OSS3DO_DISC_H
 #define OSS3DO_DISC_H

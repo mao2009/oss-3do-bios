@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Small helpers shared by the boot ROM sources. */
 #ifndef OSS3DO_UTIL_H
 #define OSS3DO_UTIL_H

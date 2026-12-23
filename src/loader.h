@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Loading of disc OS components described by the RomTag table. */
 #ifndef OSS3DO_LOADER_H
 #define OSS3DO_LOADER_H

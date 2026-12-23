@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* XBUS / MEI CD-ROM transport. */
 #ifndef OSS3DO_XBUS_H
 #define OSS3DO_XBUS_H

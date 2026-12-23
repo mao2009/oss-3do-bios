@@ -1,3 +1,4 @@
+@ SPDX-License-Identifier: MIT
 @
 @ Resident dipir services, linked to run from DRAM 0x200.
 @

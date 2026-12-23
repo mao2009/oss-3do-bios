@@ -1,3 +1,4 @@
+@ SPDX-License-Identifier: MIT
 @
 @ oss-3do-bios reset and low level entry code.
 @

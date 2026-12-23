@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 #!/usr/bin/env python3
 """Reject ARMv4+ instructions that the ARM60 (ARMv3) does not implement."""
 import re

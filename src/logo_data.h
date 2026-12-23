@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Generated splash logo data (see tools/logo_convert.py). */
 #ifndef OSS3DO_LOGO_DATA_H
 #define OSS3DO_LOGO_DATA_H

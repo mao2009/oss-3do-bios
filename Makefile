@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # oss-3do-bios build
 #
 # The ARM toolchain is expected as arm-none-eabi-* on PATH.  On this host a

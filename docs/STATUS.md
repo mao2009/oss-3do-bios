@@ -1,6 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23. This file records what was actually verified, what was not,
+Date: 2026-12-23. ROM SHA-256: `0b5fb68b2e661a694f6cac752d8e0de55249bea67e7bce6f096a8f58c0fc1a5b` (25404 bytes used of 1 MiB).
+
+license-analyzer 0.1.0 on this tree: 0 merge blockers (2 diagnostics: no-SPDX info for non-source files, binary asset). This file records what was actually verified, what was not,
 and where the next session should start.
 
 ## Verified

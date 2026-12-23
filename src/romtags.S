@@ -1,3 +1,4 @@
+@ SPDX-License-Identifier: MIT
 @
 @ Boot ROM RomTag table at 0x03001000.
 @

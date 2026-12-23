@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 #!/usr/bin/env python3
 """List the 3DO volume label and file tree of a MODE1/2352 disc image.
 

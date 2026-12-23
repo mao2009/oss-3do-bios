@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Early 3DO video initialization and splash drawing.
  *
  * The 3DO framebuffer is 16 bit per pixel and stored in paired-line (LRFORM)

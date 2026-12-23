@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* oss-3do-bios ROM linker script.
  *
  * The 3DO maps the boot ROM at 0x03000000 (1 MiB).  On reset the ROM is also

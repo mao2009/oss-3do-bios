@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* Early 3DO video initialization and the OSS BIOS splash logo. */
 #ifndef OSS3DO_DISPLAY_H
 #define OSS3DO_DISPLAY_H

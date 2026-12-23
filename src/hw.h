@@ -1,7 +1,8 @@
+/* SPDX-License-Identifier: MIT */
 /* 3DO hardware register definitions used by the boot ROM.
  *
  * Sources: public 3DO hardware documentation as summarised in
- * docs/HARDWARE-NOTES.md (our own notes).  Addresses are the ARM (big
+ * docs/BOOT.md (our own notes).  Addresses are the ARM (big
  * endian) view.
  */
 #ifndef OSS3DO_HW_H
