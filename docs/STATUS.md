@@ -1,8 +1,8 @@
 # Status and checkpoint
 
 Date: 2026-12-23 (round 8). ROM SHA-256:
-`9a771fe796725fd4cf9a4ba4e2b9ddeaf048a39d9108ff1b5f68cf7eb71cc6dc`
-(31,540 bytes used of 1 MiB).
+`0727673e997de17e15a6ed6f238146427fbc2880d743ddbff51f52c585b72108`
+(31,452 bytes used of 1 MiB).
 
 ## Verified
 
@@ -155,7 +155,7 @@ tooling, BiosDevKit profile, dipir evidence).
 | BiosDevKit (Lane H) | 3DO platform profile implemented on a separate branch (see PR); 26 new tests, existing tests pass, validated against this ROM and ELF |
 | 5DO regression | the integrated ROM boots the disc OS (`handoff`) |
 | Real-game play | 300,000 frames (~15 min emulated) of GAME-A-DISC-01 with scripted A presses stayed in story sequences; no Disc 2 request was reached, so no swap/continuation evidence this round |
-| Independent review | pending at the time of writing |
+| Independent review | separate reviewer session on `ee6ea8e`: 0 CRITICAL, 0 MAJOR, 2 MEDIUM, 5 MINOR, 0 MERGE_BLOCKER. The MEDIUMs (no production caller of `xbus_recover`, game titles in `docs/DIPIR.md`) and the MINORs (resync drain bound, idle-window assumption documented, doubled timeout, entry-vector reporting, historical hashes labelled) were fixed after the review; the fixed HEAD was not re-reviewed |
 
 ## Next steps
 

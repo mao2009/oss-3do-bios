@@ -81,6 +81,9 @@ int disc_wait_ready(void)
     for (tries = 0; tries < 80; tries++) {
         if (drive_status(&status) != 0) {
             log_str("cd: status command failed\n");
+            /* Bounded recovery attempt: a failed XBUS resync would
+             * otherwise make CD I/O terminal for the rest of the boot. */
+            (void)xbus_recover();
         } else {
             log_str("cd status ");
             log_hex(status);

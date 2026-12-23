@@ -23,6 +23,8 @@ Build and reference hashes:
 
 ```
 make -j4
+# Hashes of the build used for this investigation (round 7, historical;
+# not the current HEAD's ROM).  Re-measure for a new build.
 md5sum    build/oss-3do-bios.bin   # 1c810368d1a88322b3c8c760aedd80ae
 sha256sum build/oss-3do-bios.bin   # f6e3a7f3ba1dbd42d20995e1ab76860d64667359a721071b0a9d24429619fc86
 ```
@@ -30,12 +32,12 @@ sha256sum build/oss-3do-bios.bin   # f6e3a7f3ba1dbd42d20995e1ab76860d64667359a72
 Runs (5DO 1.27.0, `~/opt/5do/FiveDo.Cli`):
 
 ```
-# D no Shokutaku (Japan) Disc 1, OS 23.10
+# GAME-A (Disc 1), OS 23.10
 run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir /tmp/dipir-e/nvram2 \
     --dump-ram /tmp/dipir-e/ram_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
     --watch-lowmem /tmp/dipir-e/lowmem.log --kprint /tmp/dipir-e/kprint.log
 
-# Psychic Detective (USA) Disc 1, OS 24.225
+# GAME-B (Disc 1), OS 24.225
 run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir /tmp/dipir-e/nvram_pd \
     --dump-ram /tmp/dipir-e/pd_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
     --kprint /tmp/dipir-e/pd_kprint.log
@@ -63,8 +65,8 @@ be byte-swapped per word before disassembling as big-endian ARM:
 arm-none-eabi-objdump -D -b binary -m arm -EB --adjust-vma=0 ram.be.bin
 ```
 
-Titles used: D no Shokutaku (Japan) Disc 1 (kernel version 23, revision 10)
-and Psychic Detective (USA) Disc 1 (kernel version 24, revision 225).
+Titles used: GAME-A (Disc 1) (kernel version 23, revision 10)
+and GAME-B (Disc 1) (kernel version 24, revision 225).
 
 ## 3. Hardware context: XBUS DIPIR latches
 
@@ -112,7 +114,7 @@ Index 0 points at the entry stub itself:
 22c: mov ip,#0x80
 230: stm ip,{r0,r1,r2,r3}      @ arguments in 0x80..0x8C
 234: str lr,[ip,#16]           @ return address in 0x90
-238: ldr pc,[pc,#232]          @ -> rom_dipir_entry (0x03003B10)
+238: ldr pc,[pc,#232]          @ -> rom_dipir_entry (0x03003B10, address specific to that build)
 ```
 
 Every entry is a plain ARM branch. There is no mode switch, stack switch or
@@ -155,13 +157,13 @@ Effective contract in the normal case (`table[3..6]` all non-null):
 * if an earlier word among 3..6 is null, the limit degrades to that index.
   The accessor uses the count word as both data and bound.
 
-The accessor address never appears as data in the Psychic Detective 2 MiB
+The accessor address never appears as data in the GAME-B 2 MiB
 image, and there are exactly two direct `bl` call sites in each kernel, both
 listed below.
 
 ## 6. Observed callers and services
 
-Psychic Detective (OS 24.225) addresses; the OS 23.10 layout is analogous
+GAME-B (OS 24.225) addresses; the OS 23.10 layout is analogous
 (accessor 0x1BFCC, wrappers 0x1C01C and 0x1C054).
 
 | Index | How reached | Evidence |
@@ -183,8 +185,8 @@ At the call site the wrapper has `r0 = &table[10]` (the accessor's return),
 sets `lr` to the following instruction and jumps through the pointer. The
 service returns in `r0`; the wrapper caches it.
 
-* Psychic Detective cache cell `0x264F4` holds `0x18E1` = (24 << 8) | 225.
-* D no Shokutaku cache cell `0x24CB4` holds `0x170A` = (23 << 8) | 10.
+* GAME-B cache cell `0x264F4` holds `0x18E1` = (24 << 8) | 225.
+* GAME-A cache cell `0x24CB4` holds `0x170A` = (23 << 8) | 10.
 
 Those match the AIF header bytes at `kernel + 0x94/+0x95`, which is exactly
 where `rom_disc_os_version` reads. OS 24.225's own fallback when `table[10]`
@@ -202,7 +204,7 @@ ABI remains unknown; no caller arguments were captured.
 
 Static evidence:
 
-* In the full 2 MiB Psychic Detective image, the only instruction that sets
+* In the full 2 MiB GAME-B image, the only instruction that sets
   a register to the table base `0x200` and then reads from it is the
   accessor at `0x1C1E4`. Every other `#0x200` immediate is unrelated
   (stack adjustment, MADAM/CLIO offsets, comparisons, and so on).
@@ -217,8 +219,8 @@ stubs):
 
 | Run | `[0x70]` entry-0 count | `[0x78]` version-service count |
 | --- | --- | --- |
-| D no Shokutaku, 15000 frames | 0 | 2 |
-| Psychic Detective, 15000 frames | 0 | 1 |
+| GAME-A, 15000 frames | 0 | 2 |
+| GAME-B, 15000 frames | 0 | 1 |
 | Forced disc swap at frame 20000, 30000 frames | 0 | 1 |
 | Forced disc swap with `--opera-dipir` | 0 | 1 |
 
@@ -235,7 +237,9 @@ all 3DO software or all OS versions.
 
 ## 8. CPU mode and stack observations
 
-Instruction trace at the table entry (D no Shokutaku, OS 23.10):
+ROM addresses below are specific to the build noted above.
+
+Instruction trace at the table entry (GAME-A, OS 23.10):
 
 * Index 10, `0x228`: `cpsr=0x00000093` - SVC mode, IRQ masked, FIQ enabled.
   Caller: `0x1C0A0 mov pc,r0`; return via `0x03003BD8 mov pc,lr` to `0x1C0A4`.

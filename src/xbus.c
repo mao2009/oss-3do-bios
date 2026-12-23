@@ -48,6 +48,9 @@ enum xbus_sync_state {
 static enum xbus_sync_state xbus_sync = XBUS_SYNC_OK;
 
 #define XBUS_RESYNC_DRAIN 64u
+/* Polls without a pending byte before the FIFO counts as quiet.  This is a
+ * measured heuristic, not a hardware guarantee: it is far longer than the
+ * observed inter-byte gaps of a reply and far shorter than XBUS_TIMEOUT. */
 #define XBUS_RESYNC_IDLE  64u
 
 /*
@@ -71,6 +74,11 @@ static int xbus_resync(void)
             xbus_sync = XBUS_SYNC_OK;
             return 0;
         }
+    }
+    /* Drain bound reached: the FIFO is in sync only if nothing is pending. */
+    if (!(XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID)) {
+        xbus_sync = XBUS_SYNC_OK;
+        return 0;
     }
     xbus_sync = XBUS_SYNC_FAILED;
     return -1;
@@ -238,6 +246,8 @@ void xbus_reset(void)
 {
     XBUS_WRITE32(XBUS_POLL, POLL_RESET);
     XBUS_WRITE32(XBUS_POLL, 0);
+    /* The FIFOs are reset, so any framing state derived from them is void. */
+    xbus_sync = XBUS_SYNC_OK;
 }
 
 int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
@@ -342,19 +352,28 @@ int xbus_read_block(uint32_t block, void *dst)
     /* Wait for either sector data or an error status. */
     {
         uint32_t t = XBUS_TIMEOUT;
-        int have_data = 0;
+        int have_data = 0, saw_status = 0;
         while (t--) {
             uint32_t poll = XBUS_READ32(XBUS_POLL);
             if (poll & POLL_DATA_VALID) {
                 have_data = 1;
                 break;
             }
-            if (poll & POLL_STAT_VALID)
+            if (poll & POLL_STAT_VALID) {
+                saw_status = 1;
                 break;
+            }
         }
         if (!have_data) {
             uint32_t reply[4], len = 0, st = 0;
-            int r = drain_status(0x10, reply, &len, &st);
+            int r;
+            /* Neither flag after a full timeout: no reply is coming, and a
+             * second wait would only double the stall. */
+            if (!saw_status) {
+                xbus_sync = XBUS_SYNC_NEEDED;
+                return -2;
+            }
+            r = drain_status(0x10, reply, &len, &st);
             if (r == 0) {
                 if (st & 0x10) {
                     drain_data_residue();

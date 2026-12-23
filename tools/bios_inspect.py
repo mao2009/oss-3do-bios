@@ -784,9 +784,9 @@ def load_input(path: str) -> dict:
 def effective_entry(src: dict, vectors: list) -> int:
     if src["elf"]:
         return src["elf"]["header"]["entry"]
-    for vec in vectors:
-        if vec.get("target") is not None:
-            return vec["target"]
+    # The reset vector is vector 0; later vectors are not entry points.
+    if vectors and vectors[0].get("target") is not None:
+        return vectors[0]["target"]
     return 0
 
 
