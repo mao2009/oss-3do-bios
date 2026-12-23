@@ -33,25 +33,47 @@ static int wait_mask(uint32_t mask)
     return -1;
 }
 
+/* Expected MEI reply length per opcode (opcode + payload + drive status).
+ * Zero means "unknown", in which case the reply is drained until the FIFO
+ * stays empty. */
+static uint32_t reply_length(uint32_t op)
+{
+    switch (op) {
+    case 0x02: return 2;
+    case 0x10: return 2;
+    case 0x82: return 10;
+    case 0x8B: return 8;
+    case 0x8C: return 10;
+    case 0x8D: return 8;
+    default: return 0;
+    }
+}
+
 /* Collect a status reply into a canonical 16-byte big-endian buffer. */
-static void drain_status(uint32_t reply[4], uint32_t *reply_len)
+static void drain_status(uint32_t expected, uint32_t reply[4],
+                         uint32_t *reply_len)
 {
     uint32_t raw[16];
-    uint32_t count = 0, i;
+    uint32_t count = 0, need = 0;
+    uint32_t packed = 0, decided = 0, idle = 0, i;
 
-    /* The drive may deliver the reply in several bursts.  Keep reading
-     * until the FIFO stays empty for a while. */
-    {
-        uint32_t idle = 0;
-        while (count < 16) {
-            if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
-                raw[count++] = REG32(XBUS_CMDSTAT);
-                idle = 0;
-            } else if (count && ++idle > 200000) {
-                break;
-            } else if (!count && ++idle > XBUS_TIMEOUT) {
-                break;
+    while (count < 16) {
+        if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
+            raw[count++] = REG32(XBUS_CMDSTAT);
+            idle = 0;
+            if (!decided) {
+                packed = raw[0] > 0xFFu;
+                decided = 1;
+                if (expected)
+                    need = packed ? (expected + 3u) / 4u : expected;
             }
+            if (need && count >= need)
+                break;
+        } else if (need && count < need) {
+            if (++idle > 100000u)
+                break;
+        } else if (++idle > 2000u) {
+            break;
         }
     }
 
@@ -60,13 +82,11 @@ static void drain_status(uint32_t reply[4], uint32_t *reply_len)
         *reply_len = 0;
         return;
     }
-    if (raw[0] > 0xFFu) {
-        /* Four bytes per access, already in big-endian order. */
+    if (packed) {
         for (i = 0; i < count && i < 4; i++)
             reply[i] = raw[i];
         *reply_len = count * 4;
     } else {
-        /* One byte per access, delivered in the low byte. */
         for (i = 0; i < count; i++)
             reply[i >> 2] |= (raw[i] & 0xFFu) << (8 * (3 - (i & 3)));
         *reply_len = count;
@@ -126,7 +146,7 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
     if (wait_mask(POLL_STAT_VALID))
         return -1;
 
-    drain_status(local, reply_len);
+    drain_status(reply_length(w0 >> 24), local, reply_len);
     for (i = 0; i < 4; i++)
         reply[i] = local[i];
     return 0;
@@ -166,7 +186,7 @@ int xbus_read_block(uint32_t block, void *dst)
         }
         if (!have_data) {
             uint32_t reply[4], len;
-            drain_status(reply, &len);
+            drain_status(reply_length(w0 >> 24), reply, &len);
             return -3;
         }
     }
@@ -201,7 +221,7 @@ int xbus_read_block(uint32_t block, void *dst)
 
     {
         uint32_t reply[4], len;
-        drain_status(reply, &len);
+        drain_status(reply_length(w0 >> 24), reply, &len);
         if (len >= 2 && (xbus_reply_last_nonzero(reply, len) & 0x10))
             return -4;
     }

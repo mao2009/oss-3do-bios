@@ -1,8 +1,8 @@
 # Status and checkpoint
 
 Date: 2026-12-23 (round 2). ROM SHA-256:
-`ade4ffd1aa3cc9f1e58dbb3af6dbfbcfafe1ea3e5ba3d1328a7bc65b0327fe88`
-(25,636 bytes used of 1 MiB).
+`f355de83e0f384a6ce6e02d6343e65c7243e25f7722e674f2f145e3739af97fd`
+(26,048 bytes used of 1 MiB).
 
 ## Verified
 
@@ -18,6 +18,8 @@ Date: 2026-12-23 (round 2). ROM SHA-256:
 | Disc OS boots to the shell | 5DO: `operamath`, `graphics`, `audio`, `lmadm`, `eventbroker`, `Press STOP to quit` |
 | Commercial game starts | 5DO: Psychic Detective Disc 1 reaches the title screen and the intro video |
 | Input reaches the game | 5DO: START pauses the movie, A advances it |
+| Ten minutes of continuous play | 5DO: 36,000 frames with scripted A presses; the game advanced through Disc 1 scenes and requested Disc 2 (`INSERT DISH 2`) |
+| Audio output | 5DO: 83 s stereo 44.1 kHz WAV, 89% non-zero samples, peak 29951 (correctness not verified) |
 | Splash logo | 5DO screenshot, centred; see `SPLASH.md` |
 
 ## Round 2 root cause (folio fault)
@@ -34,11 +36,13 @@ the game on 5DO.
 
 ## Not verified / blocked
 
-* Ten minutes of continuous play, menu navigation, save/load and audio
-  correctness are not yet verified.
-* RePlay3DO still reports `LCCD: Could not find xbus device` for the disc OS
-  because of its XBUS device-discovery model; the same disc boots on 5DO.
-  Tracked as a RePlay3DO issue (see PR #3 there).
+* Menu navigation, save/load and audio correctness are not yet verified.
+* Disc 2 swap was not exercised (the game asks for Disc 2 at the end of the
+  ten-minute run).
+* RePlay3DO now passes the XBUS discovery (its controller poll no longer
+  reports the drive-only POLRE bit) and the disc OS starts, but it stalls in
+  the Operator startup; the remaining gap is XBUS interrupt/completion
+  modelling. Tracked in RePlay3DO PR #3.
 * No real hardware test: `HARDWARE_UNVERIFIED`.
 
 ## Next steps
