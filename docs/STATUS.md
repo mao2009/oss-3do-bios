@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 13). ROM SHA-256:
-`213e8aeda9de154e82181f131297e5a2b51b8717e67695dac8aa61165f4339a2`
-(33,980 bytes used of 1 MiB), built with the ARM toolchain from Ubuntu 24.04
+Date: 2026-12-23 (round 14). ROM SHA-256:
+`556f2bdef99fd04b9119bf9bfe528c931e503e49d7f1d0ac9edf4deb2c1b3301`
+(35,448 bytes used of 1 MiB), built with the ARM toolchain from Ubuntu 24.04
 (GCC 13.2.1, binutils 2.42).
 
 The ROM is reproducible with one toolchain, not across toolchains: a newer
