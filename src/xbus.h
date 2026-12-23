@@ -31,18 +31,27 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
 
 /* Read one 2048-byte data sector at an absolute CD frame.
  *
+ * A transfer is complete only when its status reply has been consumed.  If a
+ * read times out, its data phase may still deliver bytes; the next read
+ * cancels the old transfer with a FIFO reset and proceeds only when both
+ * FIFOs were verified quiet.  When that cannot be verified the read is
+ * refused rather than mixing old data into the new sector.
+ *
  * Returns 0 on success, -2 for a timeout, -4 for a drive error, -5 for a
  * malformed reply, -6 for status residue, -7 for an out-of-range MSF and
- * -8 when the bus is desynchronised and cannot be resynchronised.  The MSF
- * is validated before any MMIO access. */
+ * -8 when the bus is desynchronised or an abandoned transfer could not be
+ * cancelled.  The MSF is validated before any MMIO access. */
 int xbus_read_block(uint32_t block, void *dst);
 
 /* Reset the drive FIFOs through the POLL register.  This is a device reset:
- * only use it with a documented reason, never unconditionally.  Framing is
- * re-established afterwards (late in-flight bytes are drained and the FIFO
- * must stay quiet); if it cannot be, the bus stays failed until a later
- * xbus_recover() or reset succeeds.  The selected MEI unit is preserved. */
-void xbus_reset(void);
+ * only use it with a documented reason (cancelling an abandoned transfer or
+ * after a permanent FIFO failure), never unconditionally.  Framing is
+ * re-established afterwards (late in-flight bytes are drained and both
+ * FIFOs must stay quiet).  Returns 0 when status framing and data quiet were
+ * both verified, -1 otherwise; on failure the affected state stays failed
+ * until a later reset succeeds.  The selected MEI unit (XBUS_SEL) is
+ * preserved. */
+int xbus_reset(void);
 
 /* Resynchronise the status FIFO after an abnormal reply.  Returns 0 on
  * success; on failure later commands are refused until this succeeds.  After

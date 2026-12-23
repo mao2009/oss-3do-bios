@@ -63,10 +63,51 @@ static enum xbus_sync_state xbus_sync = XBUS_SYNC_OK;
  * transition and cannot retry once the state is FAILED. */
 static uint32_t xbus_recover_failures;
 
-/* Set when a failed read may have left data bytes behind.  The next read
- * discards one sector's worth before sending its command, so stale data can
- * never be returned as the start of the next sector. */
-static int xbus_data_dirty;
+/*
+ * Data-FIFO transfer state.  It is deliberately independent of xbus_sync:
+ * a status-framing problem must not make the data path look clean, and an
+ * abandoned data transfer must not be "fixed" by draining status bytes.
+ *
+ *   CLEAN  - no transfer can still deliver bytes.
+ *   CANCEL - a read timed out.  The drive may still deliver bytes from that
+ *            transfer, so the next read must cancel it with a FIFO reset and
+ *            only proceed when the data FIFO then stays quiet.
+ *   FAILED - cancellation could not be verified.  Reads are refused until a
+ *            later xbus_reset() succeeds.
+ */
+enum xbus_data_state {
+    XBUS_DATA_CLEAN = 0,
+    XBUS_DATA_CANCEL,
+    XBUS_DATA_FAILED
+};
+static enum xbus_data_state xbus_data = XBUS_DATA_CLEAN;
+
+/*
+ * Re-entrancy
+ * -----------
+ * The FIFO state above is file-scope and the driver is not re-entrant.  All
+ * callers run in the boot thread (SVC mode) before the disc OS is entered;
+ * the resident IRQ/FIQ vectors (src/resident.S) do not call XBUS.  On ARMv3
+ * an aligned 32-bit load or store is atomic, so a single enum/uint32 update
+ * cannot tear, but a check-then-act sequence can be preempted.  xbus_enter()
+ * rejects same-mode re-entry (for example a nested call from an MMIO access
+ * hook); IRQ/FIQ callers remain unsupported because the guard itself is a
+ * non-atomic check-then-set and would need interrupts masked around it.
+ */
+static volatile uint32_t xbus_busy;
+
+static int xbus_enter(void)
+{
+    if (xbus_busy)
+        return -1;
+    xbus_busy = 1;
+    return 0;
+}
+
+static void xbus_exit(void)
+{
+    xbus_busy = 0;
+}
 
 #define XBUS_RESYNC_DRAIN 64u
 /* Polls without a pending byte before the FIFO counts as quiet.  This is a
@@ -114,6 +155,27 @@ static int xbus_resync(void)
     return 0;
 }
 
+/*
+ * Check that the data FIFO is quiet after a FIFO reset.  POLL_DATA_VALID is
+ * level-held after a transfer (5DO), so it cannot bound a drain loop; only a
+ * reset clears it and gives a fresh observation window.  Any assertion
+ * inside that window means an old transfer is still delivering bytes, and
+ * because the flag then stays held there is no way to prove the FIFO quiet
+ * afterwards.  Callers must therefore treat a failure as unrecoverable
+ * without another reset.
+ */
+static int xbus_data_quiet(void)
+{
+    uint32_t idle = 0;
+
+    while (idle < XBUS_RESYNC_IDLE) {
+        if (XBUS_READ32(XBUS_POLL) & POLL_DATA_VALID)
+            return -1;
+        idle++;
+    }
+    return 0;
+}
+
 #define XBUS_RECOVER_ATTEMPTS 2u
 
 /* Explicit recovery entry for callers that know the bus may be desynced.
@@ -125,20 +187,26 @@ static int xbus_resync(void)
  * a diagnostic instead of spinning on the bus. */
 int xbus_recover(void)
 {
+    int rc = 0;
+
+    if (xbus_enter())
+        return -1;
     if (xbus_sync == XBUS_SYNC_FAILED &&
         xbus_recover_failures >= XBUS_RECOVER_ATTEMPTS) {
         log_str("xbus: recovery failed repeatedly; reset required\n");
-        return -1;
+        rc = -1;
+    } else {
+        xbus_sync = XBUS_SYNC_NEEDED;
+        if (xbus_resync() != 0) {
+            xbus_recover_failures++;
+            log_str("xbus: recovery resync failed\n");
+            rc = -1;
+        } else {
+            xbus_recover_failures = 0;
+        }
     }
-
-    xbus_sync = XBUS_SYNC_NEEDED;
-    if (xbus_resync() != 0) {
-        xbus_recover_failures++;
-        log_str("xbus: recovery resync failed\n");
-        return -1;
-    }
-    xbus_recover_failures = 0;
-    return 0;
+    xbus_exit();
+    return rc;
 }
 
 /* Gate every command path.  A failed resynchronisation keeps the bus
@@ -256,11 +324,18 @@ static int drain_status(uint32_t opcode, uint32_t reply[4],
 
 int xbus_attach(void)
 {
-    uint32_t t = XBUS_TIMEOUT;
+    uint32_t t;
+    int rc = 0;
 
+    if (xbus_enter())
+        return -1;
+
+    t = XBUS_TIMEOUT;
     while (!(XBUS_READ32(XBUS_SETEXPCTL) & EXPCTL_CPUHASXBUS)) {
-        if (!t--)
-            return -1;
+        if (!t--) {
+            rc = -1;
+            goto out;
+        }
     }
 
     log_str("xbus expctl=");
@@ -287,28 +362,66 @@ int xbus_attach(void)
         (void)XBUS_READ32(XBUS_CMDSTAT);
     if (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID) {
         xbus_sync = XBUS_SYNC_NEEDED;
-        return -1;
+        rc = -1;
     }
 
-    return 0;
+out:
+    xbus_exit();
+    return rc;
 }
 
-void xbus_reset(void)
+/*
+ * Reset both device FIFOs and re-establish framing.  Returns 0 only when the
+ * status FIFO was resynchronised and the data FIFO was observed quiet; on
+ * failure the corresponding state is left failed rather than assumed clean.
+ *
+ * A FIFO reset is a device reset.  It is used here only for a documented
+ * reason: cancelling a read transfer whose completion could not be observed
+ * (a timeout), or an explicit caller request after a permanent failure.
+ */
+static int xbus_reset_locked(void)
 {
     XBUS_WRITE32(XBUS_POLL, POLL_RESET);
     XBUS_WRITE32(XBUS_POLL, 0);
     xbus_recover_failures = 0;
-    xbus_data_dirty = 0;
     /*
-     * POLL_RESET clears both FIFOs, but a reply already in flight can still
+     * POLL_RESET clears both FIFOs, but replies already in flight can still
      * arrive afterwards, so an unconditional OK would be an assumption
-     * rather than an observation.  Re-establish framing with the bounded
-     * resync (it drains late bytes and requires the idle window) and leave
-     * the state FAILED if the FIFO does not settle.  Device selection
-     * (XBUS_SEL) is a separate register and is preserved by a FIFO reset.
+     * rather than an observation.  Re-establish status framing with the
+     * bounded resync (it drains late bytes and requires the idle window) and
+     * verify the data FIFO separately: the two FIFOs are independent, so a
+     * status failure must not skip the data check or vice versa.
+     *
+     * The data state is cleared only after xbus_data_quiet() observed an empty
+     * FIFO for the idle window.  Clearing it unconditionally would let a late
+     * byte from the abandoned transfer be read as the next sector.
+     *
+     * Device selection (XBUS_SEL) is a separate register and is preserved by
+     * a FIFO reset; no SEL write is performed here.
      */
     xbus_sync = XBUS_SYNC_NEEDED;
-    (void)xbus_resync();
+    if (xbus_resync() != 0) {
+        xbus_data = xbus_data_quiet() == 0 ? XBUS_DATA_CLEAN
+                                          : XBUS_DATA_FAILED;
+        return -1;
+    }
+    if (xbus_data_quiet() != 0) {
+        xbus_data = XBUS_DATA_FAILED;
+        return -1;
+    }
+    xbus_data = XBUS_DATA_CLEAN;
+    return 0;
+}
+
+int xbus_reset(void)
+{
+    int rc;
+
+    if (xbus_enter())
+        return -1;
+    rc = xbus_reset_locked();
+    xbus_exit();
+    return rc;
 }
 
 int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
@@ -317,17 +430,21 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
     uint32_t i;
     uint32_t local[4] = { 0, 0, 0, 0 };
     uint32_t len = 0;
-    int r;
+    int rc;
 
     *reply_len = 0;
     if (status)
         *status = 0;
 
+    if (xbus_enter())
+        return -8;
+
     /* A desynced FIFO is resynchronised once, then commands are refused if
      * that failed.  No device reset is issued. */
     if (xbus_ready() != 0) {
         log_str("cd: xbus not resynchronised; command refused\n");
-        return -8;
+        rc = -8;
+        goto out;
     }
     for (i = 0; i < 4; i++)
         XBUS_WRITE32(XBUS_CMDSTAT, (uint8_t)(w0 >> (24 - 8 * i)));
@@ -336,14 +453,18 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
 
     if (wait_mask(POLL_STAT_VALID)) {
         xbus_sync = XBUS_SYNC_NEEDED;
-        return -1;
+        rc = -1;
+        goto out;
     }
 
-    r = drain_status(w0 >> 24, local, &len, status);
+    rc = drain_status(w0 >> 24, local, &len, status);
     for (i = 0; i < 4; i++)
         reply[i] = local[i];
     *reply_len = len;
-    return r;
+
+out:
+    xbus_exit();
+    return rc;
 }
 
 #define MSF_MAX_FRAME (99u * 4500u + 59u * 75u + 74u)
@@ -380,15 +501,18 @@ static void drain_data_residue(void)
 }
 
 /*
- * Discard one sector's worth of data after a timed-out read.  The drive sends
- * at most one sector per read command, so this bound covers any residue from
- * it.  POLL_DATA_VALID is level-held on 5DO and cannot end the loop.
+ * A read transfer terminates only when its status reply has been consumed;
+ * data availability alone proves nothing (the drive may still be sending the
+ * rest of the sector).  If that reply never arrived, the transfer is still
+ * outstanding and cannot be drained to a known state because the level-held
+ * data-valid flag gives no end marker.  Cancel it with a device reset and
+ * accept the result only when xbus_reset_locked() verified both FIFOs quiet.
  */
-static void drain_data_sector(void)
+static int xbus_cancel_read(void)
 {
-    uint32_t i;
-    for (i = 0; i < XBUS_SECTOR_SIZE; i++)
-        (void)XBUS_READ32(XBUS_DATA);
+    if (xbus_data == XBUS_DATA_FAILED)
+        return -1;
+    return xbus_reset_locked() == 0 ? 0 : -1;
 }
 
 int xbus_read_block(uint32_t block, void *dst)
@@ -396,6 +520,7 @@ int xbus_read_block(uint32_t block, void *dst)
     uint8_t *bytes = (uint8_t *)dst;
     uint32_t w0, w1, i;
     uint32_t rem, minutes, seconds, frames;
+    int rc = 0;
 
     /* The command carries three binary MSF fields.  Reject an address that
      * cannot be represented before touching the FIFO at all (R-43). */
@@ -412,17 +537,24 @@ int xbus_read_block(uint32_t block, void *dst)
     w0 = (0x10u << 24) | (minutes << 16) | (seconds << 8) | frames;
     w1 = 1u << 24; /* byte 6: sector count */
 
-    if (xbus_ready() != 0) {
-        log_str("cd: xbus not resynchronised; read refused\n");
+    if (xbus_enter())
         return -8;
+
+    /* An earlier read timed out and may still be delivering bytes.  Cancel
+     * it before this command; refuse rather than mix old data into the new
+     * sector when cancellation cannot be verified. */
+    if (xbus_data != XBUS_DATA_CLEAN) {
+        if (xbus_cancel_read() != 0) {
+            log_str("cd: data FIFO not quiet after cancel\n");
+            rc = -8;
+            goto out;
+        }
     }
 
-    /* A timed-out read may have left data bytes behind.  No command for this
-     * read has been sent yet, so anything in the FIFO belongs to the old
-     * transfer and must not be returned as this sector. */
-    if (xbus_data_dirty) {
-        drain_data_sector();
-        xbus_data_dirty = 0;
+    if (xbus_ready() != 0) {
+        log_str("cd: xbus not resynchronised; read refused\n");
+        rc = -8;
+        goto out;
     }
 
     for (i = 0; i < 4; i++)
@@ -451,28 +583,31 @@ int xbus_read_block(uint32_t block, void *dst)
             /* Neither flag after a full timeout: no reply is coming, and a
              * second wait would only double the stall. */
             if (!saw_status) {
-                /* No data and no status after a full timeout.  A late data
-                 * byte would be read as the start of the next sector, so
-                 * record that the data FIFO is suspect; the next read
-                 * discards it before sending its command.  The status FIFO
-                 * is left to the resync triggered by NEEDED. */
+                /* The data phase is outstanding: remember that it must be
+                 * cancelled, and leave the status FIFO to the resync
+                 * triggered by NEEDED. */
                 if (XBUS_READ32(XBUS_POLL) & POLL_DATA_VALID)
                     log_str("cd: data FIFO residue after timeout\n");
-                xbus_data_dirty = 1;
+                xbus_data = XBUS_DATA_CANCEL;
                 xbus_sync = XBUS_SYNC_NEEDED;
-                return -2;
+                rc = -2;
+                goto out;
             }
             r = drain_status(0x10, reply, &len, &st);
+            /* A status without the announced data still leaves a transfer
+             * that may deliver data later. */
+            xbus_data = XBUS_DATA_CANCEL;
             if (r == 0) {
-                xbus_data_dirty = 1; /* data may still follow this status */
                 if (st & 0x10) {
                     drain_data_residue();
-                    return -4;
+                    rc = -4;
+                    goto out;
                 }
-                return -2; /* a status without data leaves nothing to read */
+                rc = -2; /* a status without data leaves nothing to read */
+                goto out;
             }
-            xbus_data_dirty = 1;
-            return read_err(r);
+            rc = read_err(r);
+            goto out;
         }
     }
 
@@ -498,8 +633,9 @@ int xbus_read_block(uint32_t block, void *dst)
     if (wait_mask(POLL_STAT_VALID)) {
         xbus_sync = XBUS_SYNC_NEEDED;
         drain_data_residue();
-        xbus_data_dirty = 1;
-        return -2;
+        xbus_data = XBUS_DATA_CANCEL;
+        rc = -2;
+        goto out;
     }
 
     {
@@ -507,15 +643,19 @@ int xbus_read_block(uint32_t block, void *dst)
         int r = drain_status(0x10, reply, &len, &st);
         if (r != 0) {
             drain_data_residue();
-            xbus_data_dirty = 1;
-            return read_err(r);
+            xbus_data = XBUS_DATA_CANCEL;
+            rc = read_err(r);
+            goto out;
         }
         if (st & 0x10) {
             drain_data_residue();
-            xbus_data_dirty = 1;
-            return -4;
+            xbus_data = XBUS_DATA_CANCEL;
+            rc = -4;
+            goto out;
         }
     }
 
-    return 0;
+out:
+    xbus_exit();
+    return rc;
 }
