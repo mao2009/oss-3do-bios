@@ -342,9 +342,18 @@ static void fake_write(uintptr_t addr, uint32_t v)
 
 /* ---- firmware-side stubs --------------------------------------------- */
 
-/* start.S performs the real CLIO reset; the host model counts the call. */
+/* start.S performs the real CLIO reset; the host model counts the call and
+ * clears the fake latches unless a test models a reset that did not. */
 static int dipir_reset_calls;
-void xbus_dipir_reset(void) { dipir_reset_calls++; }
+static int dipir_reset_clears = 1;
+void xbus_dipir_reset(void)
+{
+    dipir_reset_calls++;
+    if (dipir_reset_clears) {
+        xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = 0;
+        xb[(XBUS_DIPIR2 - PAGE_BASE) / 4] = 0;
+    }
+}
 
 void log_str(const char *s) { (void)s; }
 void log_hex(uint32_t v) { (void)v; }
@@ -382,6 +391,7 @@ static void fake_reset(void)
     pending_status_after_data = 0;
     trickle_remaining = 0;
     dipir_reset_calls = 0;
+    dipir_reset_clears = 1;
     reenter_on_poll = 0;
     reenter_kind = 0;
     reenter_rc = 0;
@@ -793,6 +803,14 @@ static void test_media_ack_clears_dipir(void)
     update_poll();
     CHECK(xbus_attach() == 0);
     CHECK(dipir_reset_calls == 1);
+
+    /* If the latch is still current after the reset, attach must fail
+     * instead of letting the next FIFO access take a data abort. */
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = 0x8000u;
+    dipir_reset_clears = 0;
+    CHECK(xbus_attach() != 0);
 
     /* A clean path without the latch does not reset the CLIO. */
     fake_reset();

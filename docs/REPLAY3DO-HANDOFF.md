@@ -41,7 +41,9 @@ currently requests one sector.
 * The reset entry resumes from a continuation published at boot cell `0x40`
   when boot cell `0x34` holds `0xB00710AD` and CSTAT has the DIPIR reset
   reason bit `0x40`.  The continuation clears `0x40`, writes `CSTAT = 0x20`,
-  and returns with `movs pc, lr`, restoring CPSR from `SPSR_svc`.
+  and returns with `mov pc, lr` (the CPU is already SVC with IRQ/FIQ masked;
+  `xbus_exit()` restores the caller's CPSR).  Restoring CPSR from `SPSR_svc`
+  is not assumed: a reset is not an exception entry.
 * Re-establish unit selection (`XBUS_SEL = 0`) and FIFO framing after the
   CLIO reset; do not assume the XBUS registers survived it.
 * 5DO does not model the DIPIR block, so it never aborts; that is not

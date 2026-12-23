@@ -320,8 +320,8 @@ Behaviour:
    contract and with the OS's "unsupported" convention.
 5. Never reset the machine, clear DIPIR, reload the OS, switch mode or stack,
    or write outside the diagnostic cells. Do not touch the `0x40` continuation
-   cell: it is reserved for a pending resident reset continuation but nothing
-   reads it today.
+   cell: since Round 14 the reset entry reads it for the DIPIR media-access
+   warm resume, so a diagnostic must leave it alone.
 
 Sketch (proposal only; no source change in this investigation):
 

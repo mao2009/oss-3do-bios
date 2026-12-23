@@ -233,15 +233,20 @@ xbus_dipir_reset:
     ldr     r0, =0x40
     mov     r1, #0
     str     r1, [r0]
-    @ Clear the reset reason left by the CLIO reset.
+    @ Clear the status bits left by the CLIO reset.  Writing 0x20 to CSTAT
+    @ clears the write-0-to-clear status bits on the reference CLIO model
+    @ (HARDWARE_UNVERIFIED).
     ldr     r0, =0x03400028
     mov     r1, #0x20
     str     r1, [r0]
     cmp     r3, #0
     beq     2f
     pop     {r0}
-    @ Return to the interrupted context, restoring its CPSR from SPSR_svc.
-    movs    pc, r0
+    @ Return to the continuation.  A reset is not an exception entry and does
+    @ not define SPSR_svc's content, so do not restore CPSR from it here: the
+    @ CPU is already in SVC with IRQ/FIQ masked (the XBUS critical-section
+    @ state), and xbus_exit() restores the caller's saved CPSR afterwards.
+    mov     pc, r0
 2:
     pop     {pc}
 

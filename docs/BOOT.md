@@ -113,14 +113,18 @@ The CLIO reset asserts the ARM reset input but keeps DRAM and the interrupted
 context.  `xbus_dipir_reset()` publishes its continuation at boot cell `0x40`
 and the reset entry resumes it when boot cell `0x34` holds `0xB00710AD`, the
 CSTAT DIPIR reset reason bit (`0x40`) is set, the continuation lies inside the
-boot ROM and `SPSR_svc` describes a supervisor context.  The continuation
-clears the cell, writes `CSTAT = 0x20` (clear the reset reason) and returns
-with `movs pc, lr`, restoring CPSR from `SPSR_svc`.  DRAM is never cleared on
-this path.  Only SVC context is supported.  The preservation of
-`SPSR_svc`/`R14_svc` across the reset is the CLIO/ARM behaviour modeled by the
-reference emulator and assumed by the boot cells; it is not an ARM
-architectural guarantee and remains `HARDWARE_UNVERIFIED`.  The warm-resume
-assembly itself is covered by emulator boot, not by a host test.
+boot ROM and `SPSR_svc` has a supervisor mode field.  The continuation clears
+the cell, writes `CSTAT = 0x20` (the write-0-to-clear status bits on the
+reference model; `HARDWARE_UNVERIFIED`) and returns with `mov pc, lr`.  It
+does not restore CPSR from `SPSR_svc`: a reset is not an exception entry, so
+the CPU is already in SVC with IRQ/FIQ masked (the XBUS critical-section
+state), and `xbus_exit()` restores the caller's saved CPSR afterwards.  The
+`SPSR_svc` mode check is therefore only a heuristic that rejects a resume
+after a context the entry cannot safely return to.  DRAM is never cleared on
+this path.  The preservation and content of `SPSR_svc`/`R14_svc` across the
+reset are emulator-modeled behaviour, not an ARM architectural guarantee,
+and remain `HARDWARE_UNVERIFIED`.  The warm-resume assembly itself is covered
+by emulator boot, not by a host test.
 
 ### Reset and abandoned transfers
 
