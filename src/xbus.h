@@ -32,15 +32,20 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
 /* Read one 2048-byte data sector at an absolute CD frame.
  *
  * A transfer is complete only when its status reply has been consumed.  If a
- * read times out, its data phase may still deliver bytes; the next read
- * cancels the old transfer with a FIFO reset and proceeds only when both
- * FIFOs were verified quiet.  When that cannot be verified the read is
- * refused rather than mixing old data into the new sector.
+ * read times out, its data phase may still deliver bytes.  The next read then
+ * takes the bounded safe reset path (xbus_recover()) and is itself refused
+ * with -8, because a quiet FIFO window is evidence, not proof, that the old
+ * transfer finished.  No byte of the old transfer is ever accepted as part
+ * of the new sector; the following read starts from the recovered state.
+ *
+ * dst is written only after a complete transfer, so a failed read leaves it
+ * unchanged.
  *
  * Returns 0 on success, -2 for a timeout, -4 for a drive error, -5 for a
  * malformed reply, -6 for status residue, -7 for an out-of-range MSF and
- * -8 when the bus is desynchronised or an abandoned transfer could not be
- * cancelled.  The MSF is validated before any MMIO access. */
+ * -8 when the bus is desynchronised, an abandoned transfer was not yet
+ * resolved or its recovery failed.  The MSF is validated before any MMIO
+ * access. */
 int xbus_read_block(uint32_t block, void *dst);
 
 /* Reset the drive FIFOs through the POLL register.  This is a device reset:
@@ -53,10 +58,13 @@ int xbus_read_block(uint32_t block, void *dst);
  * preserved. */
 int xbus_reset(void);
 
-/* Resynchronise the status FIFO after an abnormal reply.  Returns 0 on
- * success; on failure later commands are refused until this succeeds.  After
- * repeated failures further calls are refused without touching the bus until
- * xbus_reset() clears the FIFO state. */
+/* Recover the bus after a fault.  Handles both FIFO states: status framing is
+ * resynchronised, and an unfinished data transfer is cancelled with a bounded
+ * device reset followed by reinitialisation (unit selection preserved, media
+ * access acknowledged).  Returns 0 when the bus is usable again, -1 when the
+ * bounded attempts are exhausted or the reset cannot be verified.  After
+ * that, further calls are refused without touching the bus until
+ * xbus_reset() succeeds. */
 int xbus_recover(void);
 
 /* Software divide (the ARM60 has no divide instruction). */
