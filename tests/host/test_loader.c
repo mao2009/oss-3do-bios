@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
-/* Host tests for the component loader's cumulative LoadSet bound (R-30).
+/* Host tests for the component loader: the cumulative LoadSet bound
+ * (R-30), the AIF expansion-conflict checks (R-41) and the AIF header
+ * validation (R-38/R-46).
  *
  * The loader runs against absolute DRAM addresses, so the test maps a fake
  * DRAM window at the real addresses and provides a sector-read stub backed

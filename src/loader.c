@@ -206,8 +206,8 @@ void loader_clear_gaps(LoadSet *set, uint32_t dram_size)
     uint32_t i, j;
 
     /* Sort the ranges into ascending address order in place.  The recorded
-     * order is therefore not preserved: callers must not rely on it (the
-     * boot path only uses the ranges for gap clearing after this point). */
+     * order is therefore not preserved; later users of the set
+     * (loader_validate_kernel) must be order-independent. */
     for (i = 0; i + 1 < set->count; i++) {
         for (j = 0; j + 1 < set->count - i; j++) {
             if (set->ranges[j].dest > set->ranges[j + 1].dest) {
@@ -257,11 +257,22 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
      * zero there, so only clearly foreign words are rejected.  The one
      * commercial kernel checked uses branches, which is not treated as a
      * requirement for every AIF. */
-    for (i = 0; i < 4; i++) {
-        uint32_t w = be32(h + i * 4);
-        if (w != 0 && w != 0xE1A00000u &&
-            (w & 0x0E000000u) != 0x0A000000u) {
-            log_str("kernel: unexpected AIF header word\n");
+    {
+        int branch = 0;
+        for (i = 0; i < 4; i++) {
+            uint32_t w = be32(h + i * 4);
+            if (w != 0 && w != 0xE1A00000u &&
+                (w & 0x0E000000u) != 0x0A000000u) {
+                log_str("kernel: unexpected AIF header word\n");
+                return -1;
+            }
+            if ((w & 0x0E000000u) == 0x0A000000u && (w >> 28) != 0xFu)
+                branch = 1;
+        }
+        /* At least one real (conditional) branch must start the image;
+         * NOPs and zeros fill the remaining words. */
+        if (!branch) {
+            log_str("kernel: no AIF entry branch\n");
             return -1;
         }
     }

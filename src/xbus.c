@@ -205,8 +205,10 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
     for (i = 0; i < 3; i++)
         REG32(XBUS_CMDSTAT) = (uint8_t)(w1 >> (24 - 8 * i));
 
-    if (wait_mask(POLL_STAT_VALID))
+    if (wait_mask(POLL_STAT_VALID)) {
+        xbus_sync_state = 1;
         return -1;
+    }
 
     r = drain_status(w0 >> 24, local, &len, status);
     for (i = 0; i < 4; i++)
@@ -224,6 +226,10 @@ int xbus_read_block(uint32_t block, void *dst)
 
     /* The command carries three binary MSF fields.  Reject an address that
      * cannot be represented before touching the FIFO (R-43). */
+    if (xbus_sync_state != 0 && xbus_resync() != 0) {
+        log_str("cd: xbus not resynchronised; read refused\n");
+        return -8;
+    }
     if (block > MSF_MAX_FRAME) {
         log_str("cd: read block out of MSF range\n");
         return -7;
@@ -282,8 +288,10 @@ int xbus_read_block(uint32_t block, void *dst)
 
     /* Data completion precedes status completion; the status reply carries
      * the drive's own error byte. */
-    if (wait_mask(POLL_STAT_VALID))
+    if (wait_mask(POLL_STAT_VALID)) {
+        xbus_sync_state = 1;
         return -2;
+    }
 
     {
         uint32_t reply[4], len, st;
