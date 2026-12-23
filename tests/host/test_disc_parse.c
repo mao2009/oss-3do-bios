@@ -53,9 +53,9 @@ static void test_romtags(void)
     assert(tags[0].version == 24 && tags[0].revision == 225);
     assert(tags[0].offset == 5 && tags[0].size == 115520);
 
-    /* Capacity limit without a terminator is an error. */
+    /* Exact capacity: one entry and then the terminator, max_tags 1. */
     n = romtag_parse(sec, tags, 1);
-    assert(n == -1);
+    assert(n == 1);
 
     /* A full sector with no terminator is an error. */
     memset(sec, 1, sizeof(sec));
@@ -66,6 +66,23 @@ static void test_romtags(void)
     memset(sec, 0, sizeof(sec));
     n = romtag_parse(sec, tags, 8);
     assert(n == 0);
+
+    /* Exact capacity: one entry followed by the terminator, max_tags 1. */
+    sec[0] = 0x0F;
+    put_be32(sec + 8, 3);
+    n = romtag_parse(sec, tags, 1);
+    assert(n == 1);
+    assert(tags[0].offset == 3);
+
+    /* Capacity exceeded: two entries, max_tags 1. */
+    sec[32] = 0x0F;
+    n = romtag_parse(sec, tags, 1);
+    assert(n == -1);
+
+    /* No terminator: all 64 entries present, max_tags 8. */
+    memset(sec, 1, sizeof(sec));
+    n = romtag_parse(sec, tags, 8);
+    assert(n == -1);
 }
 
 int main(void)

@@ -119,8 +119,8 @@ The 11-word table is part of the resident blob:
 | Offset | Service | Current behaviour |
 | --- | --- | --- |
 | `+00` | dipir entry | returns -1 (runtime disc re-entry not implemented) |
-| `+04` | RSACheck | 1 (no signature verification) |
-| `+08` | GenRSACheck | 1 |
+| `+04` | RSACheck | 1 (no signature verification; not authentication) |
+| `+08` | GenRSACheck | 1 (no signature verification; not authentication) |
 | `+0C` | QueryROMSysInfo | timing queries `0x10001`, `0x20004`; else -2 |
 | `+10` | SetROMSysInfo | -2 |
 | `+14` | SectorECC | 0 |
@@ -129,6 +129,12 @@ The 11-word table is part of the resident blob:
 | `+20` | ReadRomFile | 0 |
 | `+24` | CloseRomFile | 0 |
 | `+28` | Disc OS version | `(major << 8) | revision` from the kernel header |
+
+The RSA services are deliberate stubs: they always report success and
+perform no signature check. The boot ROM therefore provides no
+authentication of disc content; do not describe it as a secure or
+verified boot. ROM-file services return NULL/0, ECC returns 0,
+SetROMSysInfo returns -2, and runtime disc re-entry returns -1.
 
 ## 8. RomTag table at 0x03001000
 

@@ -27,6 +27,8 @@ resident_start:
 
 dipir_entry:
     ldr     pc, =rom_dipir_entry
+@ RSA services report success unconditionally.  This boot ROM performs no
+@ signature verification and must not be described as authenticated boot.
 rsa_check:
     mov     r0, #1
     mov     pc, lr

@@ -18,10 +18,12 @@ int romtag_parse(const uint8_t *sector, RomTag *tags, uint32_t max_tags)
 {
     uint32_t i, n = 0;
 
-    for (i = 0; i + ROMTAG_ENTRY_BYTES <= 2048u && n < max_tags; i += ROMTAG_ENTRY_BYTES) {
+    for (i = 0; i + ROMTAG_ENTRY_BYTES <= 2048u; i += ROMTAG_ENTRY_BYTES) {
         const uint8_t *e = sector + i;
         if (e[0] == 0)
             return (int)n;
+        if (n >= max_tags)
+            return -1;
         tags[n].subsystem = e[0];
         tags[n].type = e[1];
         tags[n].version = e[2];
@@ -32,7 +34,6 @@ int romtag_parse(const uint8_t *sector, RomTag *tags, uint32_t max_tags)
         tags[n].size = be32(e + 12);
         n++;
     }
-    /* Either the sector is full or max_tags was reached without a zero
-     * subsystem entry. */
+    /* The sector is full without a zero subsystem entry. */
     return -1;
 }

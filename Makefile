@@ -22,7 +22,7 @@ ARCHFLAGS := -march=armv4 -marm -mno-thumb-interwork -mbig-endian \
 
 CFLAGS    := $(ARCHFLAGS) -O2 -g -std=c11 -ffreestanding -fno-builtin \
              -fno-pic -fno-stack-protector -fno-common -Wall -Wextra \
-             -Wno-unused-parameter -Wno-array-bounds -Isrc
+             -Wno-unused-parameter -Wno-array-bounds -MMD -MP -Isrc
 ASFLAGS   := $(ARCHFLAGS) -g -Isrc
 LDFLAGS   := -nostdlib -nostartfiles -Wl,-T,ld/rom.ld -Wl,--build-id=none \
              -Wl,-Map,$(TARGET).map
@@ -40,9 +40,18 @@ $(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_disc_parse.c src/disc_parse.c -o $@
 
-test: $(TEST_BIN)
+test: test-host test-rom test-privacy
+
+test-host: $(TEST_BIN)
 	./$(TEST_BIN)
+
+test-rom: $(TARGET).bin
 	python3 tools/check_rom.py $(TARGET).bin
+
+test-privacy:
+	python3 tools/privacy_check.py
+
+-include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -80,4 +89,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test
+.PHONY: all size disasm clean test test-host test-rom test-privacy

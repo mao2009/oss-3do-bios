@@ -11,14 +11,15 @@ indexed, non-interlaced PNG are kept.
 """
 import argparse
 import hashlib
+import os
 import struct
 import sys
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SOURCE = Path(
-    "/home/loach/orca/workspaces/oss-pce-cd-bios/octopus/assets/branding/logo-pce.png")
+DEFAULT_SOURCE = Path(os.environ.get(
+    "OSS_PCE_BIOS_LOGO", "oss-pce-cd-bios/assets/branding/logo-pce.png"))
 OUTPUT = ROOT / "src/logo_data.c"
 
 # Pinned provenance of the shared asset (see docs/SPLASH.md).

@@ -16,7 +16,7 @@ Date: 2026-12-23 (round 2). ROM SHA-256:
 | OS + misc component load and relocation | boot log: records `0x14000`, `0x18000`, `0x28000`, `0x38000` |
 | Kernel handoff | boot log `handoff`; disc OS prints `Sherry`, `Operator`, `FileSystem` |
 | Disc OS boots to the shell | 5DO: `operamath`, `graphics`, `audio`, `lmadm`, `eventbroker`, `Press STOP to quit` |
-| Commercial game starts | 5DO: Psychic Detective Disc 1 reaches the title screen and the intro video |
+| Commercial game starts | 5DO: GAME-A-DISC-01 reaches the title screen and the intro video |
 | Input reaches the game | 5DO: START pauses the movie, A advances it |
 | Ten minutes of continuous play | 5DO: 36,000 frames with scripted A presses; the game advanced through Disc 1 scenes and requested Disc 2 (`INSERT DISH 2`) |
 | Audio output | 5DO: 83 s stereo 44.1 kHz WAV, 89% non-zero samples, peak 29951 (correctness not verified) |
