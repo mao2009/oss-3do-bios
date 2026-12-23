@@ -37,6 +37,15 @@ def main():
         target = be32(rom, 4)
         if not (ROM_BASE <= target < ROM_BASE + ROM_SIZE):
             fail(f"reset load target {target:#x} outside ROM")
+    elif first == 0xE59FF018:
+        # Low-alias exception table: eight "ldr pc, [pc, #0x18]" entries with
+        # their targets in the literal pool at 0x20..0x3C.
+        for i in range(8):
+            if be32(rom, i * 4) != 0xE59FF018:
+                fail(f"vector {i} is not ldr pc,[pc,#0x18]")
+            target = be32(rom, 0x20 + i * 4)
+            if not (ROM_BASE <= target < ROM_BASE + ROM_SIZE):
+                fail(f"vector {i} target {target:#x} outside ROM")
     else:
         fail(f"unexpected reset word {first:#010x}")
 

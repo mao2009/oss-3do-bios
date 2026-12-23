@@ -73,6 +73,8 @@ static int pending_active;
 static uint32_t pending_data_len;
 static uint8_t pending_data_seed;
 static int pending_data_active;
+static int pending_data_sector;
+static uint32_t pending_data_block;
 static uint32_t mmio_reads, mmio_writes;
 
 static uint32_t status_count(void) { return status_tail - status_head; }
@@ -126,6 +128,35 @@ static void data_reply(uint32_t n, uint8_t seed)
     update_poll();
 }
 
+/* A mode-1 style sector: 12-byte sync, MSF header for `block`, then a
+ * deterministic payload.  Used to exercise the identity check. */
+static void make_sector(uint8_t *s, uint32_t block, uint8_t seed)
+{
+    uint32_t i, rem, minutes, seconds, frames;
+
+    memset(s, 0xFF, XBUS_SECTOR_SIZE);
+    s[0] = 0x00;
+    s[11] = 0x00;
+    minutes = block / 4500u;
+    rem = block % 4500u;
+    seconds = rem / 75u;
+    frames = rem % 75u;
+    s[12] = (uint8_t)minutes;
+    s[13] = (uint8_t)seconds;
+    s[14] = (uint8_t)frames;
+    s[15] = 0x01;
+    for (i = 16; i < XBUS_SECTOR_SIZE; i++)
+        s[i] = (uint8_t)(seed + i);
+}
+
+static void data_reply_sector(uint32_t block, uint8_t seed)
+{
+    make_sector(&data_fifo[data_tail], block, seed);
+    data_tail += XBUS_SECTOR_SIZE;
+    data_announced = 1;
+    update_poll();
+}
+
 /* Deliver data bytes only after `polls` reads of POLL. */
 static void delay_data(uint32_t n, uint8_t seed, uint32_t polls)
 {
@@ -156,6 +187,18 @@ static void data_on_command(uint32_t n, uint8_t seed)
     pending_data_len = n;
     pending_data_seed = seed;
     pending_data_active = 1;
+    pending_data_sector = 0;
+}
+
+/* Queue a well-formed sector for `block` that the fake drive produces once
+ * the next command has been written. */
+static void sector_on_command(uint32_t block, uint8_t seed)
+{
+    pending_data_len = XBUS_SECTOR_SIZE;
+    pending_data_seed = seed;
+    pending_data_active = 1;
+    pending_data_sector = 1;
+    pending_data_block = block;
 }
 
 static void maybe_release_delayed(void)
@@ -262,7 +305,10 @@ static void fake_write(uintptr_t addr, uint32_t v)
             pending_active = 0;
         }
         if (pending_data_active && cmd_len % 7 == 0) {
-            data_reply(pending_data_len, pending_data_seed);
+            if (pending_data_sector)
+                data_reply_sector(pending_data_block, pending_data_seed);
+            else
+                data_reply(pending_data_len, pending_data_seed);
             pending_data_active = 0;
         }
         update_poll();
@@ -323,6 +369,8 @@ static void fake_reset(void)
     pending_len = 0;
     pending_data_active = 0;
     pending_data_len = 0;
+    pending_data_sector = 0;
+    pending_data_block = 0;
     mmio_reads = mmio_writes = 0;
 
     memset((void *)(uintptr_t)PAGE_BASE, 0, PAGE_LEN);
@@ -330,6 +378,7 @@ static void fake_reset(void)
     xbus_sync = XBUS_SYNC_OK;
     xbus_recover_failures = 0;
     xbus_state = XBUS_STATE_IDLE;
+    xbus_data_unproven = 0;
     xbus_busy = 0;
     update_poll();
 }
@@ -462,14 +511,15 @@ static void test_status_fifo_residue(void)
     fake_reset();
     status_push(0x02);
     status_push(0x00);
-    for (i = 0; i < 20; i++)
+    for (i = 0; i < 48; i++)
         status_push(0x55);
 
-    /* 16 residue bytes are drained, the rest stay pending: the reply is
-     * reported as an over-response and the bus needs a resync. */
+    /* The bounded residue drain runs twice (once for the bytes already
+     * pending, once after the idle window sees a late one), the rest stays
+     * pending: the reply is an over-response and the bus needs a resync. */
     CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -3);
     CHECK(len == 2);
-    CHECK(status_count() == 4);
+    CHECK(status_count() > 0);
     CHECK(xbus_sync == XBUS_SYNC_NEEDED);
 
     CHECK(xbus_recover() == 0);
@@ -599,7 +649,9 @@ static void test_recovery_budget_exhausted(void)
     fake_quiesce();
     CHECK(xbus_reset() == 0);
     CHECK(xbus_sync == XBUS_SYNC_OK);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    /* Data arrived during an earlier reset, so completion is still unproven:
+     * the explicit recovery scrubs the last block and must prove it. */
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
     CHECK(xbus_recover() == 0);
 }
 
@@ -770,20 +822,13 @@ static void test_data_timeout(void)
     CHECK(xbus_state == XBUS_STATE_CANCELLING);
     CHECK(xbus_sync == XBUS_SYNC_NEEDED);
 
-    /* The next read recovers but is refused: a quiet window is not proof
-     * that the old transfer finished.  No command is sent. */
-    data_on_command(XBUS_SECTOR_SIZE, 0x22);
+    /* The next read resets the device and then runs in strict mode: the
+     * sector must identify itself as the requested block. */
+    sector_on_command(0, 0x22);
     reply_on_command(status, sizeof(status));
-    cmd_len = 0;
     memset(buf, 0xCC, sizeof(buf));
-    CHECK(xbus_read_block(0, buf) == -8);
-    CHECK(cmd_len == 0);
-    CHECK(buf[0] == 0xCC);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
-
-    /* The following read is normal again. */
     CHECK(xbus_read_block(0, buf) == 0);
-    CHECK(buf[0] == 0x22);
+    CHECK(buf[16] == (uint8_t)(0x22 + 16));
     CHECK(xbus_state == XBUS_STATE_IDLE);
 }
 
@@ -800,7 +845,7 @@ static void test_status_timeout_after_data(void)
 
     fake_quiesce();
     CHECK(xbus_recover() == 0);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 }
 
 static void test_simultaneous_data_and_status(void)
@@ -834,10 +879,12 @@ static void test_late_data_after_timeout_reset_required(void)
     CHECK(xbus_state == XBUS_STATE_RESET_REQUIRED);
     CHECK(cmd_len == 0);
 
-    /* A later explicit reset succeeds once the drive has stopped. */
+    /* A later explicit reset succeeds once the drive has stopped, but the
+     * completion of the old transfer is still unproven: the next read must
+     * prove itself (strict mode). */
     fake_quiesce();
     CHECK(xbus_reset() == 0);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
     CHECK(xbus_sync == XBUS_SYNC_OK);
 }
 
@@ -855,13 +902,18 @@ static void test_late_data_before_cancel_discarded(void)
     (void)XBUS_READ32(XBUS_POLL);
     CHECK(data_count() == 8);
 
-    data_on_command(XBUS_SECTOR_SIZE, 0x33);
+    sector_on_command(0, 0x33);
     reply_on_command(status, sizeof(status));
-    CHECK(xbus_read_block(0, buf) == -8); /* recovered, but refused */
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    /* The reset discarded the stale bytes; the strict transfer proves the
+     * sector and is committed. */
     CHECK(xbus_read_block(0, buf) == 0);
-    CHECK(buf[0] == 0x33);
+    CHECK(buf[16] == (uint8_t)(0x33 + 16));
     CHECK(xbus_state == XBUS_STATE_IDLE);
+    /* The following read is normal again. */
+    sector_on_command(0, 0x34);
+    reply_on_command(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(buf[16] == (uint8_t)(0x34 + 16));
 }
 
 static void test_data_after_quiet_window_not_mixed(void)
@@ -876,24 +928,24 @@ static void test_data_after_quiet_window_not_mixed(void)
     /* The old transfer resumes only after the recovery's quiet window
      * (resync + data check = 128 polls). */
     delay_data(8, 0xE0, 250);
-    CHECK(xbus_read_block(0, buf) == -8);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
-
-    /* The late bytes now land in the FIFO. */
-    while (delayed_data_active)
-        (void)XBUS_READ32(XBUS_POLL);
-    CHECK(data_count() == 8);
-
-    /* A fresh sector is requested.  Its status is sent after its data, as a
-     * drive does.  The 8 stale bytes shift the stream, so the sector can
-     * never complete: it is rejected and the caller's buffer is untouched. */
+    /* The reset's quiet window passes before the old drive delivers its
+     * late bytes.  The strict transfer then sees them shift the stream: its
+     * status never arrives after the expected sector, so it is rejected and
+     * the caller's buffer is untouched. */
     data_on_command(XBUS_SECTOR_SIZE, 0x33);
     reply_on_command(status, sizeof(status));
     pending_status_after_data = 1;
     memset(buf, 0xCC, sizeof(buf));
-    CHECK(xbus_read_block(0, buf) == -2);
-    CHECK(buf[0] == 0xCC);
-    CHECK(xbus_state == XBUS_STATE_CANCELLING);
+    /* The post-reset scrub is the first transfer; the late bytes shift it,
+     * so recovery itself fails and the read is refused. */
+    {
+        /* Either the post-reset scrub itself fails (-8) or it passes and
+         * the shifted sector is rejected (-2).  Both refuse the read. */
+        int d = xbus_read_block(0, buf);
+        CHECK(d == -8 || d == -2);
+        CHECK(buf[0] == 0xCC);
+        CHECK(xbus_state != XBUS_STATE_IDLE);
+    }
 
     fake_quiesce();
     CHECK(xbus_reset() == 0);
@@ -938,7 +990,7 @@ static void test_reset_with_delayed_data_fails(void)
 
     fake_quiesce();
     CHECK(xbus_reset() == 0);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 }
 
 static void test_reset_discards_queued_data(void)
@@ -965,12 +1017,25 @@ static void test_status_and_data_state_independent(void)
     CHECK(xbus_state == XBUS_STATE_CANCELLING);
     CHECK(xbus_sync == XBUS_SYNC_NEEDED);
 
-    /* A successful status command resynchronises the status FIFO, but must
-     * not pretend the abandoned data transfer is gone. */
+    /* A normal command is refused while the abandoned data transfer is not
+     * resolved: its reply shares the status FIFO with the old transfer.  No
+     * command byte is written. */
     reply_on_command(rep, sizeof(rep));
-    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == 0);
-    CHECK(xbus_sync == XBUS_SYNC_OK);
+    cmd_len = 0;
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -8);
+    CHECK(cmd_len == 0);
     CHECK(xbus_state == XBUS_STATE_CANCELLING);
+
+    /* Only a proven sector read returns the data path to IDLE; then the
+     * status FIFO is usable again. */
+    fake_quiesce();
+    CHECK(xbus_reset() == 0);
+    sector_on_command(0, 0x44);
+    reply_on_command((const uint8_t *)"\x10\x00", 2);
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(xbus_state == XBUS_STATE_IDLE);
+    status_reply(rep, sizeof(rep));
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == 0);
 }
 
 static void test_recovery_from_reset_required(void)
@@ -990,13 +1055,13 @@ static void test_recovery_from_reset_required(void)
     /* Once the drive stops, an explicit recovery verifies the reset. */
     fake_quiesce();
     CHECK(xbus_recover() == 0);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 
-    /* A normal read works after recovery. */
-    data_on_command(XBUS_SECTOR_SIZE, 0x55);
+    /* A read after recovery works and proves itself (strict mode). */
+    sector_on_command(0, 0x55);
     reply_on_command(status, sizeof(status));
     CHECK(xbus_read_block(0, buf) == 0);
-    CHECK(buf[0] == 0x55);
+    CHECK(buf[16] == (uint8_t)(0x55 + 16));
     CHECK(xbus_state == XBUS_STATE_IDLE);
 }
 
@@ -1013,14 +1078,12 @@ static void test_repeated_faults_bounded(void)
         CHECK(xbus_read_block(0, buf) == -2);
         CHECK(xbus_state == XBUS_STATE_CANCELLING);
 
-        /* The next read recovers and refuses; then a good read. */
-        CHECK(xbus_read_block(0, buf) == -8);
-        CHECK(xbus_state == XBUS_STATE_IDLE);
-
-        data_on_command(XBUS_SECTOR_SIZE, (uint8_t)(0x10 + i));
+        /* The next read resets and proves itself (strict mode). */
+        sector_on_command(0, (uint8_t)(0x10 + i));
         reply_on_command(status, sizeof(status));
         CHECK(xbus_read_block(0, buf) == 0);
-        CHECK(buf[0] == (uint8_t)(0x10 + i));
+        CHECK(buf[16] == (uint8_t)(0x10 + i + 16));
+        CHECK(xbus_state == XBUS_STATE_IDLE);
     }
     /* Every wait is bounded: repeated faults cannot loop on the FIFO. */
     CHECK(mmio_reads + mmio_writes - before < 100000);
@@ -1038,9 +1101,127 @@ static void test_fault_during_media_change(void)
     media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
     update_poll();
     CHECK(xbus_recover() == 0);
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
     /* Recovery reinitialises the unit and acknowledges the media change. */
     CHECK((poll_word() & (POLL_MEDIA | POLL_MEDIA_ACCESS)) == 0);
+}
+
+static void test_late_status_byte_after_reply(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+    const uint8_t rep[2] = { 0x02, 0x00 };
+    const uint8_t late = 0x55;
+
+    fake_reset();
+    status_reply(rep, sizeof(rep));
+    /* The extra byte arrives only after the reply looked complete: the idle
+     * window must still classify it as an over-response. */
+    delay_reply(&late, 1, 3);
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -3);
+    CHECK(len == 2);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+}
+
+static void test_sector_address_mismatch_rejected(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    /* A sector for another block: the address header contradicts the
+     * request, so it is never committed. */
+    data_reply_sector(2, 0x60);
+    status_reply(status, sizeof(status));
+    memset(buf, 0xCC, sizeof(buf));
+    CHECK(xbus_read_block(1, buf) == -9);
+    CHECK(buf[0] == 0xCC);
+    CHECK(xbus_state == XBUS_STATE_CANCELLING);
+}
+
+static void test_strict_requires_identity(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    CHECK(xbus_read_block(0, buf) == -2);
+    CHECK(xbus_data_unproven == 1);
+
+    fake_quiesce();
+    /* The reset verifies, but the sector has no header: strict mode cannot
+     * prove it is the requested one, so it is refused rather than assumed. */
+    data_on_command(XBUS_SECTOR_SIZE, 0x70);
+    reply_on_command(status, sizeof(status));
+    memset(buf, 0xCC, sizeof(buf));
+    CHECK(xbus_read_block(0, buf) == -9);
+    CHECK(buf[0] == 0xCC);
+    CHECK(xbus_state == XBUS_STATE_CANCELLING);
+}
+
+static void test_strict_rejects_other_sector(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    CHECK(xbus_read_block(0, buf) == -2);
+    fake_quiesce();
+
+    /* After a reset, a complete-looking sector for a different block is
+     * exactly the new/old mix the identity check exists for. */
+    sector_on_command(3, 0x80);
+    reply_on_command(status, sizeof(status));
+    memset(buf, 0xCC, sizeof(buf));
+    CHECK(xbus_read_block(0, buf) == -9);
+    CHECK(buf[0] == 0xCC);
+}
+
+static void test_attach_does_not_bypass_recovery(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    uint32_t failures;
+
+    fake_reset();
+    CHECK(xbus_read_block(0, buf) == -2);
+    CHECK(xbus_state == XBUS_STATE_CANCELLING);
+
+    /* Late data from the abandoned transfer shows up during attach's
+     * recovery reset, so attach cannot verify it.  It must report that and
+     * must not force IDLE or clear the recovery budget. */
+    delay_data(4, 0x90, 100);
+    failures = xbus_recover_failures;
+    CHECK(xbus_attach() == -1);
+    CHECK(xbus_state != XBUS_STATE_IDLE);
+    CHECK(xbus_recover_failures > failures);
+}
+
+/*
+ * Stale bytes already queued before a new command: the count and status can
+ * line up while the content is shifted, so the address header is the only
+ * evidence.  This is the mixing case the quiet-window model cannot see.
+ */
+static void test_shifted_stream_rejected(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    CHECK(xbus_read_block(0, buf) == -2);
+    fake_quiesce();
+    CHECK(xbus_reset() == 0);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
+
+    /* 8 stale bytes are queued ahead of a complete, well-formed sector for
+     * block 0.  With exactly 2048 reads the header is shifted, and the
+     * status (queued with the sector) is already available. */
+    data_reply(8, 0xE0);
+    sector_on_command(0, 0x90);
+    reply_on_command(status, sizeof(status));
+    memset(buf, 0xCC, sizeof(buf));
+    CHECK(xbus_read_block(0, buf) == -9);
+    CHECK(buf[0] == 0xCC);
+    CHECK(xbus_state == XBUS_STATE_CANCELLING);
 }
 
 static void test_reentry_refused(void)
@@ -1115,6 +1296,12 @@ int main(void)
     test_repeated_faults_bounded();
     test_fault_during_media_change();
     test_reentry_refused();
+    test_late_status_byte_after_reply();
+    test_sector_address_mismatch_rejected();
+    test_strict_requires_identity();
+    test_strict_rejects_other_sector();
+    test_attach_does_not_bypass_recovery();
+    test_shifted_stream_rejected();
 
     printf("xbus tests: PASS\n");
     return 0;

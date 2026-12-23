@@ -183,6 +183,29 @@ tooling, BiosDevKit profile, dipir evidence).
 | BiosDevKit (PR #53) | verified all prior fixes with revert-based regression checks, added the missing ISA-clamp test and a 12,000-case panic hunt; 89 tests pass, fmt/clippy clean; the real ROM/ELF give PASS (28 pass, 0 fail, 1 warn) |
 | Quality gates | clean build, ISA, ROM structure, host tests, ASan/UBSan, fuzz and privacy pass; 5DO reaches handoff |
 
+## Round 13
+
+| Item | Result |
+| --- | --- |
+| CR12-01 reset/cancel | After an abandoned transfer, completion is no longer inferred from a quiet FIFO window. The data path tracks whether bytes may still arrive; a device reset that started from an unclean state ends in `SCRUB_REQUIRED`, and the next read must prove itself (exact sector count, matching status, and the mode-1 sector address header) before anything is committed. A stream shifted by stale bytes fails that proof even when its byte count and status line up. Host tests cover shifted streams, wrong sector addresses, unverifiable sectors and late data during the reset window |
+| CR12-02 command gating | Normal commands are allowed only in `IDLE`. In every other state the command is refused before any MMIO write (tested). Recovery-only operations are `xbus_recover`/`xbus_reset`; media change is handled by attach/recovery, not by a normal command |
+| CR12-03 attach | `xbus_attach()` no longer forces `IDLE` or clears the recovery budget. A re-attach goes through the same bounded recovery as any fault (host test: late data during attach leaves the path unproven and does not reset the budget) |
+| CR12-04 late status | A complete reply is followed by a bounded idle window; an extra status byte arriving after it is an over-response (`-3`, resync needed), not a success. Test: delayed late byte |
+| CR12-05 product recovery | `disc_wait_ready()` escalates: one XBUS recovery, then one real sector read to prove the data path, then stop. Every boot failure now logs a stage name before halting. No unbounded retry |
+| CR11-08 initial vectors | The ROM starts with a full eight-entry exception table (reset to `rom_launcher`, the other seven to recorded traps) and `start.S` installs the DRAM equivalent before anything else can fault. Traps record marker/LR/SPSR at `0x68`/`0x6C`/`0x70` without a stack. The validator reports no `rom.vector_table` warning for this image |
+| CR12-06 JSON types | Check statuses are type-checked before being used as keys (array/object/null/number no longer raise), `checks` entries of every type are reported, invalid and duplicate IDs, invalid summaries and invalid WARN display are clean FAILs. Eight new test groups |
+| CR12-07 WARN scope | Approvals are structured (`WarnApproval`: exact detail, reason, validator version, ROM digest, scope). Same ID with different detail fails. `--allow-warn CHECK_ID=EXACT_DETAIL` is refused in CI and strict mode. No warning is approved for the current image |
+| CR12-08 timeouts | Non-finite (NaN/±inf), zero, negative and absurd timeouts/caps are rejected; `run_bounded` refuses a non-finite deadline itself |
+| CR12-09 input limits | ROM must be exactly 1 MiB, ELF at most 16 MiB, only regular files (a FIFO is rejected without opening), bounded reads, change-during-read detection. The validator runs on a private copy of the exact bytes that were hashed |
+| CR12-10 caches | Tracked `__pycache__/*.pyc` removed; `.gitignore` covers `__pycache__/` and `*.py[cod]`. Privacy check passes again |
+| CR12-11 CI strict | `BIOSDEVKIT_MODE` defaults to `strict` when `CI` is set; a GitHub Actions workflow builds the pinned BiosDevKit from source and runs `make test` plus sanitizers. The binary digest is environment-specific and no longer assumed universal (optional `BIOSDEVKIT_BINARY_SHA256`) |
+| BiosDevKit PR #53 | `main` merged into the 3DO lane (`1dacf1a`); fmt/clippy/all tests pass; the real ROM/ELF validate with 29 pass, 0 fail, 0 warn. The macOS CI job is cancelled by the 15-minute runner limit (infrastructure, not a test failure) |
+| license-analyzer-rs PR #8 | Contract-change job fixed by the branch (`2df55ed`, fail-closed manifest handling and a CI fetch order fix); the macOS CI job still hits the same 15-minute runner limit |
+| 5DO real games | Final ROM: Psychic Detective (Disc 1) and D no Shokutaku (Disc 1) both boot the disc OS and reach in-game video at 20,000 frames. NVRAM is kept across runs by the emulator; in-game save/load and disc swap are not verified |
+| Quality gates | Clean build, ISA check, 1 MiB ROM structure, host tests (XBUS, disc, MEI, loader), ASan/UBSan/fuzz, privacy, gate self-tests (64), and the BiosDevKit strict gate pass |
+
+Not done: dipir runtime re-entry, warm reset, in-game save/load and NVRAM contents, multi-disc continuation, SectorECC, ROM file service.
+
 ## Next steps
 
 1. Drive the game through menus and confirm sustained gameplay, audio and

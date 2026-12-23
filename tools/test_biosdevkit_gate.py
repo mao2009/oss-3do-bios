@@ -28,7 +28,7 @@ import biosdevkit_gate as gate  # noqa: E402
 ALL_REQUIRED = (
     gate.REQUIRED_ROM_CHECKS + gate.REQUIRED_ELF_CHECKS + gate.REQUIRED_CROSS_CHECKS
 )
-ROM = b"\x01\x02\x03\x04" * 16
+ROM = bytes((i * 7 + 1) & 0xFF for i in range(gate.ROM_SIZE))
 ELF = b"\x7fELF" + b"\x00" * 60
 
 
@@ -37,7 +37,7 @@ def sha256(data: bytes) -> str:
 
 
 def make_report(rom: bytes = ROM, elf: bytes | None = ELF, *,
-                warn: tuple[str, ...] = ("rom.vector_table",),
+                warn: tuple[str, ...] = (),
                 statuses: dict[str, str] | None = None,
                 drop: tuple[str, ...] = (),
                 extra: list[dict] | None = None,
@@ -390,13 +390,26 @@ class ReportPolicy(GateCase):
         self.assert_passes(self.run_gate())
 
     def test_approved_warn_passes(self) -> None:
+        approval = gate.WarnApproval(
+            detail="ok", reason="test", validator_version=gate.PINNED_VERSION,
+            rom_sha256=None, scope="test")
         report = make_report(warn=("rom.vector_table",))
-        self.assert_passes(self.run_gate(report=report))
+        with mock.patch.dict(gate.APPROVED_WARNS, {"rom.vector_table": approval}):
+            self.assert_passes(self.run_gate(report=report))
+
+    def test_warn_with_different_detail_fails(self) -> None:
+        approval = gate.WarnApproval(
+            detail="expected detail", reason="test",
+            validator_version=gate.PINNED_VERSION, rom_sha256=None,
+            scope="test")
+        report = make_report(warn=("rom.vector_table",))
+        with mock.patch.dict(gate.APPROVED_WARNS, {"rom.vector_table": approval}):
+            self.assert_fails(self.run_gate(report=report), "differs from the approved")
 
     def test_additional_warn_can_be_approved(self) -> None:
-        report = make_report(warn=("rom.vector_table", "elf.header"))
+        report = make_report(warn=("elf.header",))
         self.assert_passes(self.run_gate("--allow-warn",
-                                        "elf.header", report=report))
+                                        "elf.header=ok", report=report))
 
     def test_unapproved_warn_fails(self) -> None:
         report = make_report(warn=("elf.header",))
@@ -457,6 +470,113 @@ class ReportPolicy(GateCase):
         self.assertIn("exited 0 but", err)
 
 
+class MalformedTypes(GateCase):
+    """Every malformed JSON type is a clean FAIL, never an exception."""
+
+    def test_check_status_unhashable_or_wrong(self) -> None:
+        for bad in ([], {}, None, 1, True, "mystery"):
+            with self.subTest(bad=bad):
+                report = make_report()
+                report["checks"][0]["status"] = bad
+                self.assert_fails(self.run_gate(report=report), "unknown status")
+
+    def test_checks_not_a_list(self) -> None:
+        for bad in (1, "abc", {}, None, True):
+            with self.subTest(bad=bad):
+                report = make_report()
+                report["checks"] = bad
+                self.assert_fails(self.run_gate(report=report),
+                                  "checks is missing or is not a list")
+
+    def test_check_entry_not_an_object(self) -> None:
+        report = make_report()
+        report["checks"].extend([1, "x", None, []])
+        self.assert_fails(self.run_gate(report=report), "is not an object")
+
+    def test_invalid_check_id(self) -> None:
+        for bad in (None, 1, "", [], {}):
+            with self.subTest(bad=bad):
+                report = make_report()
+                report["checks"][0]["id"] = bad
+                self.assert_fails(self.run_gate(report=report),
+                                  "id is not a non-empty string")
+
+    def test_duplicate_check_id(self) -> None:
+        report = make_report()
+        report["checks"].append(dict(report["checks"][0]))
+        self.assert_fails(self.run_gate(report=report), "duplicate check id")
+
+    def test_summary_wrong_type(self) -> None:
+        for bad in ([], "x", 3, True):
+            with self.subTest(bad=bad):
+                report = make_report()
+                report["summary"] = bad
+                self.assert_fails(self.run_gate(report=report),
+                                  "expected an object")
+
+    def test_summary_count_wrong_type(self) -> None:
+        for bad in ("1", [], {}, None, True, 1.5):
+            with self.subTest(bad=bad):
+                report = make_report(summary_override={"pass": bad})
+                self.assert_fails(self.run_gate(report=report), "summary.pass")
+
+    def test_display_does_not_raise_after_validation_failure(self) -> None:
+        report = make_report()
+        report["checks"] = [1, "x", None,
+                            {"id": "a", "status": "warn", "detail": {}},
+                            {"id": [], "status": "warn"}]
+        code, out, err = self.run_gate(report=report)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("FAIL", err)
+
+
+class WarnApprovalPolicy(GateCase):
+    def test_allow_warn_refused_in_ci(self) -> None:
+        with mock.patch.dict(os.environ, {"CI": "true"}):
+            with self.assertRaises(SystemExit):
+                invoke(["--rom", str(self.rom), "--allow-warn", "elf.header=ok"])
+
+    def test_allow_warn_refused_in_strict_mode(self) -> None:
+        with self.assertRaises(SystemExit):
+            invoke(["--rom", str(self.rom), "--mode", "strict",
+                    "--allow-warn", "elf.header=ok"])
+
+    def test_allow_warn_requires_an_exact_detail(self) -> None:
+        with self.assertRaises(SystemExit):
+            invoke(["--rom", str(self.rom), "--allow-warn", "elf.header"])
+
+
+class InputLimits(GateCase):
+    def test_rom_must_be_exactly_one_mib(self) -> None:
+        self.rom.write_bytes(ROM[:-1])
+        code, _, err = invoke(["--rom", str(self.rom)])
+        self.assertEqual(code, 1)
+        self.assertIn("expected exactly", err)
+
+    def test_elf_is_size_capped(self) -> None:
+        tool = write_mock(self.tmp, report=make_report())
+        big = self.tmp / "big.elf"
+        with big.open("wb") as handle:
+            handle.truncate(gate.MAX_ELF_BYTES + 1)
+        with pinned(tool):
+            code, _, err = invoke(["--rom", str(self.rom), "--elf", str(big),
+                                   "--biosdevkit", str(tool)])
+        self.assertEqual(code, 1)
+        self.assertIn("over the", err)
+
+    def test_fifo_is_rejected_without_opening_it(self) -> None:
+        fifo = self.tmp / "rom.fifo"
+        os.mkfifo(fifo)
+        code, _, err = invoke(["--rom", str(fifo)])
+        self.assertEqual(code, 1)
+        self.assertIn("not a regular file", err)
+
+    def test_directory_is_rejected(self) -> None:
+        code, _, err = invoke(["--rom", str(self.tmp)])
+        self.assertEqual(code, 1)
+        self.assertIn("not a regular file", err)
+
+
 class Limits(GateCase):
     def test_timeout_fails_and_kills_the_process(self) -> None:
         tool = write_mock(self.tmp, sleep=5)
@@ -495,6 +615,19 @@ class Limits(GateCase):
         import time as _time
         _time.sleep(2.5)
         self.assertFalse(marker.exists(), "grandchild survived the timeout")
+
+    def test_non_finite_timeout_is_rejected(self) -> None:
+        for value in ("nan", "inf", "-inf", "0", "-1"):
+            with self.subTest(value=value):
+                with self.assertRaises(SystemExit):
+                    invoke(["--rom", str(self.rom), "--timeout", value])
+
+    def test_absurd_caps_are_rejected(self) -> None:
+        for option in ("--max-stdout", "--max-stderr", "--max-json"):
+            with self.subTest(option=option):
+                with self.assertRaises(SystemExit):
+                    invoke(["--rom", str(self.rom), option,
+                            str(1 << 62)])
 
     def test_crash_exit_fails(self) -> None:
         tool = write_mock(self.tmp, exit_code=7)

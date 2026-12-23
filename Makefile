@@ -112,7 +112,9 @@ test-privacy:
 # test-biosdevkit-strict always requires one and a clean checkout.
 BIOSDEVKIT ?=
 BIOSDEVKIT_SOURCE ?=
-BIOSDEVKIT_MODE ?= required
+# CI always runs the strict gate (fixed source SHA, clean checkout, exact
+# validator and ROM identity).  Locally, required is the default.
+BIOSDEVKIT_MODE ?= $(if $(CI),strict,required)
 BIOSDEVKIT_TIMEOUT ?= 60
 export BIOSDEVKIT
 BIOSDEVKIT_GATE_ARGS := --mode $(BIOSDEVKIT_MODE) --timeout $(BIOSDEVKIT_TIMEOUT)
@@ -130,7 +132,8 @@ test-biosdevkit: $(TARGET).bin $(TARGET).elf
 test-biosdevkit-strict: $(TARGET).bin $(TARGET).elf
 	python3 tools/biosdevkit_gate.py --rom $(TARGET).bin --elf $(TARGET).elf \
 	    --mode strict \
-	    $(if $(BIOSDEVKIT_SOURCE),--source $(BIOSDEVKIT_SOURCE),)
+	    $(if $(BIOSDEVKIT_SOURCE),--source $(BIOSDEVKIT_SOURCE),) \
+	    $(if $(BIOSDEVKIT),--biosdevkit $(BIOSDEVKIT),)
 
 -include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d $(BUILD)/test_mei_reply.d $(BUILD)/test_loader.d
 

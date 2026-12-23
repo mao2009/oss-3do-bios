@@ -12,9 +12,28 @@
     .section .boot, "ax"
     .global _reset
 _reset:
-    @ Still executing through the low ROM alias here: jump to the permanent
-    @ high mapping before releasing the overlay.
-    ldr     pc, =rom_launcher
+    @ Low-alias exception table.  Until the overlay is released the ROM is
+    @ mapped at zero, so these eight words are the CPU's vectors; the reset
+    @ entry jumps to the permanent high mapping and every other exception
+    @ stops in a recorded trap instead of running into the reset code.
+    @ Each entry loads its target from the literal pool at 0x20..0x3C
+    @ (PC is the entry address + 8, so the offset is 0x18 for all eight).
+    ldr     pc, [pc, #0x18]      @ reset
+    ldr     pc, [pc, #0x18]      @ undefined instruction
+    ldr     pc, [pc, #0x18]      @ software interrupt
+    ldr     pc, [pc, #0x18]      @ prefetch abort
+    ldr     pc, [pc, #0x18]      @ data abort
+    ldr     pc, [pc, #0x18]      @ address exception
+    ldr     pc, [pc, #0x18]      @ IRQ
+    ldr     pc, [pc, #0x18]      @ FIQ
+    .word   rom_launcher
+    .word   early_trap_undef
+    .word   early_trap_swi
+    .word   early_trap_pabt
+    .word   early_trap_dabt
+    .word   early_trap_addr
+    .word   early_trap_irq
+    .word   early_trap_fiq
 
     .text
     .global rom_launcher
@@ -68,6 +87,33 @@ rom_launcher:
     str     r2, [r0], #4
     cmp     r0, r1
     bne     .Lclear
+
+    @ The overlay is gone, so the ROM vectors above are no longer mapped at
+    @ zero.  Install an equivalent table in DRAM before anything else can
+    @ fault: every entry is "ldr pc, [pc, #0xD8]", with the targets in the
+    @ literals at 0xE0..0xFC (outside the boot cells at 0x28..0x40).
+    mov     r0, #0
+    ldr     r2, =0xE59FF0D8
+    ldr     r3, =0xE0
+    ldr     r1, =rom_launcher
+    str     r1, [r3], #4
+    ldr     r1, =early_trap_undef
+    str     r1, [r3], #4
+    ldr     r1, =early_trap_swi
+    str     r1, [r3], #4
+    ldr     r1, =early_trap_pabt
+    str     r1, [r3], #4
+    ldr     r1, =early_trap_dabt
+    str     r1, [r3], #4
+    ldr     r1, =early_trap_addr
+    str     r1, [r3], #4
+    ldr     r1, =early_trap_irq
+    str     r1, [r3], #4
+    ldr     r1, =early_trap_fiq
+    str     r1, [r3], #4
+1:  str     r2, [r0], #4
+    cmp     r0, #0x20
+    bne     1b
 
     @ Banked stacks: FIQ, IRQ, ABT, UND below the top; SVC at the top.
     msr     cpsr_c, #0xD1          @ FIQ
@@ -123,6 +169,49 @@ rom_launcher:
     @ boot_main does not return.
 .Lhalt:
     b       .Lhalt
+
+@
+@ Early exception traps (targets of the vector tables installed before C).
+@ They record a marker, the fault return address and the interrupted CPSR in
+@ fixed cells, then stop.  They never use a stack: at this stage the banked
+@ stack of the faulting mode may not be valid.
+@
+@  0x68 marker (0xE00000NN, NN = vector number)
+@  0x6C LR of the faulting mode
+@  0x70 SPSR (CPSR of the interrupted code)
+@
+    .macro  EARLY_TRAP num
+    ldr     r12, =0x68
+    ldr     r0, =0xE0000000 + \num
+    str     r0, [r12]
+    str     lr, [r12, #4]
+    mrs     r1, spsr
+    str     r1, [r12, #8]
+1:  b       1b
+    .endm
+
+    .global early_trap_undef
+early_trap_undef:
+    EARLY_TRAP 1
+    .global early_trap_swi
+early_trap_swi:
+    EARLY_TRAP 2
+    .global early_trap_pabt
+early_trap_pabt:
+    EARLY_TRAP 3
+    .global early_trap_dabt
+early_trap_dabt:
+    EARLY_TRAP 4
+    .global early_trap_addr
+early_trap_addr:
+    EARLY_TRAP 5
+    .global early_trap_irq
+early_trap_irq:
+    EARLY_TRAP 6
+    .global early_trap_fiq
+early_trap_fiq:
+    EARLY_TRAP 7
+    .ltorg
 
 @
 @ uint32_t udivmod32(uint32_t n, uint32_t d, uint32_t *rem)

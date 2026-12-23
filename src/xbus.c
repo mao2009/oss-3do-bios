@@ -54,8 +54,14 @@
  *   CANCELLING        a transfer was abandoned (timeout, missing status)
  *   DRAINING          FIFOs are being drained/re-framed
  *   RECOVERING        an explicit recovery reset is in progress
- *   RESET_REQUIRED    completion of an old transfer is unproven; a device
- *                     reset is required before another transfer
+ *   RESET_REQUIRED    completion of an old transfer is unproven and the
+ *                     last device reset could not be verified
+ *   SCRUB_REQUIRED    the device FIFOs were reset and observed quiet, but a
+ *                     quiet window is not proof that the old transfer
+ *                     stopped.  The next sector read runs in strict mode:
+ *                     it must prove by its own contents (sector address
+ *                     header, protocol length, status) that it is the
+ *                     requested sector before anything is committed.
  *   FAILED            recovery/reset could not be verified; the bounded
  *                     attempts are used up until xbus_reset() succeeds
  *
@@ -64,9 +70,11 @@
  *   - A transfer is complete only when its status reply was consumed.  A
  *     quiet FIFO window is evidence, not proof, so it never turns
  *     CANCELLING directly into a new transfer.
- *   - RESET_REQUIRED/FAILED are left only by xbus_recover() or xbus_reset().
+ *   - RESET_REQUIRED/SCRUB_REQUIRED/FAILED are left only by xbus_recover(),
+ *     xbus_reset() or a strict read that proved itself.
  *   - CANCELLING -> RESET_REQUIRED -> FAILED is driven by the bounded
  *     recovery attempts; the state never retries on its own.
+ *   - xbus_attach() never forces IDLE: a re-attach cannot bypass recovery.
  *
  * Transitions:
  *   IDLE            -> COMMAND_PENDING   read command written
@@ -78,9 +86,11 @@
  *   CANCELLING      -> RECOVERING        xbus_recover()
  *   RESET_REQUIRED  -> RECOVERING        xbus_recover()
  *   FAILED          -> RECOVERING        xbus_recover() while budget remains
- *   RECOVERING      -> IDLE              reset and quiet window verified
+ *   RECOVERING      -> SCRUB_REQUIRED    reset and quiet windows verified
  *   RECOVERING      -> RESET_REQUIRED    reset failed, budget remains
  *   RECOVERING      -> FAILED            reset failed, budget exhausted
+ *   SCRUB_REQUIRED  -> IDLE              strict read proved the sector
+ *   SCRUB_REQUIRED  -> CANCELLING        strict read could not prove it
  *   any             -> FAILED            xbus_reset() could not verify a FIFO
  */
 enum xbus_state {
@@ -92,10 +102,24 @@ enum xbus_state {
     XBUS_STATE_DRAINING,
     XBUS_STATE_RECOVERING,
     XBUS_STATE_RESET_REQUIRED,
+    XBUS_STATE_SCRUB_REQUIRED,
     XBUS_STATE_FAILED
 };
 
 static enum xbus_state xbus_state = XBUS_STATE_IDLE;
+
+/* Set while bytes of an abandoned transfer may still be delivered.  A state
+ * name alone cannot answer this: a status-only failure also ends in FAILED
+ * while the data path was never used.  Cleared only by a proven transfer. */
+static int xbus_data_unproven;
+
+/* Last block the driver issued a transfer for.  After a fault it is the only
+ * address the driver knows is meaningful on this disc, so it is what the
+ * post-reset scrub re-reads. */
+static uint32_t xbus_last_block;
+
+/* One sector transfer (defined below the recovery helpers). */
+static int xbus_transfer_locked(uint32_t block, void *dst, int strict);
 
 /*
  * Status-FIFO framing state.  Invariants:
@@ -154,6 +178,10 @@ static void xbus_exit(void)
  * measured heuristic, not a hardware guarantee: it is far longer than the
  * observed inter-byte gaps of a reply and far shorter than XBUS_TIMEOUT. */
 #define XBUS_RESYNC_IDLE  64u
+/* Polls after a complete reply during which the status FIFO must stay empty.
+ * A reply that is still arriving after its protocol length (a delayed extra
+ * byte) would otherwise be framed as the next command's first byte. */
+#define XBUS_REPLY_IDLE   16u
 
 /*
  * Drain a bounded amount and require the FIFO to stay empty for an idle
@@ -195,6 +223,21 @@ static int xbus_resync(void)
     return 0;
 }
 
+/* Is the status FIFO still empty for a bounded window after a reply?  A
+ * byte arriving here is an over-response (CR12-04), whatever the earlier
+ * drain saw. */
+static int xbus_status_idle(void)
+{
+    uint32_t idle = 0;
+
+    while (idle < XBUS_REPLY_IDLE) {
+        if (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID)
+            return -1;
+        idle++;
+    }
+    return 0;
+}
+
 /*
  * Check that the data FIFO is quiet after a FIFO reset.  POLL_DATA_VALID is
  * level-held after a transfer (5DO), so it cannot bound a drain loop; only a
@@ -221,9 +264,7 @@ static int xbus_data_quiet(void)
  * which a byte of an older transfer could still be delivered. */
 static int xbus_data_uncertain(void)
 {
-    return xbus_state == XBUS_STATE_CANCELLING ||
-           xbus_state == XBUS_STATE_RESET_REQUIRED ||
-           xbus_state == XBUS_STATE_FAILED;
+    return xbus_data_unproven != 0;
 }
 
 #define XBUS_RECOVER_ATTEMPTS 2u
@@ -254,6 +295,8 @@ static void xbus_write_command(uint32_t w0, uint32_t w1)
  */
 static int xbus_reset_locked(void)
 {
+    int was_clean = !xbus_data_unproven;
+
     XBUS_WRITE32(XBUS_POLL, POLL_RESET);
     XBUS_WRITE32(XBUS_POLL, 0);
 
@@ -269,18 +312,22 @@ static int xbus_reset_locked(void)
     xbus_state = XBUS_STATE_DRAINING;
     if (xbus_resync() != 0) {
         /* A status failure is reported through xbus_sync; the data result
-         * is kept independent. */
-        if (xbus_data_quiet() != 0)
-            xbus_state = XBUS_STATE_RESET_REQUIRED;
-        else
-            xbus_state = XBUS_STATE_IDLE;
-        return -1;
-    }
-    if (xbus_data_quiet() != 0) {
+         * is kept independent.  Either way the reset is not verified. */
+        (void)xbus_data_quiet();
         xbus_state = XBUS_STATE_RESET_REQUIRED;
         return -1;
     }
-    xbus_state = XBUS_STATE_IDLE;
+    if (xbus_data_quiet() != 0) {
+        /* Bytes arrived after the FIFO reset: the data path is definitely
+         * not drained, whatever the state name says later. */
+        xbus_data_unproven = 1;
+        xbus_state = XBUS_STATE_RESET_REQUIRED;
+        return -1;
+    }
+    /* A quiet window is evidence, not proof, that an abandoned transfer
+     * stopped.  Only a reset that started from a clean state may declare
+     * IDLE; otherwise the next read has to prove itself (strict mode). */
+    xbus_state = was_clean ? XBUS_STATE_IDLE : XBUS_STATE_SCRUB_REQUIRED;
     return 0;
 }
 
@@ -309,7 +356,15 @@ static void xbus_reinit_locked(void)
  */
 static int xbus_recover_locked(void)
 {
-    if (!xbus_data_uncertain() && xbus_sync == XBUS_SYNC_OK)
+    /* A verified reset already happened and the data path is waiting for a
+     * transfer that proves itself.  Only a sector read can provide that
+     * proof (it is the only operation that observes the data stream), so
+     * recovery reports the state instead of pretending to have proven it:
+     * the CD layer follows up with a read of a known block. */
+    if (xbus_state == XBUS_STATE_SCRUB_REQUIRED)
+        return 0;
+
+    if (xbus_state == XBUS_STATE_IDLE && xbus_sync == XBUS_SYNC_OK)
         return 0;
 
     if (xbus_recover_failures >= XBUS_RECOVER_ATTEMPTS) {
@@ -317,7 +372,9 @@ static int xbus_recover_locked(void)
         return -1;
     }
 
-    if (xbus_data_uncertain()) {
+    /* A device reset is the escalation both for an unfinished data transfer
+     * and for a status FIFO that could not be resynchronised. */
+    if (xbus_data_uncertain() || xbus_sync == XBUS_SYNC_FAILED) {
         xbus_state = XBUS_STATE_RECOVERING;
         if (xbus_reset_locked() != 0) {
             xbus_recover_failures++;
@@ -328,7 +385,9 @@ static int xbus_recover_locked(void)
             return -1;
         }
         xbus_reinit_locked();
-        xbus_recover_failures = 0;
+        /* The budget is deliberately NOT cleared here: a reset followed by
+         * a transfer that fails again would otherwise retry forever.  Only
+         * a proven transfer clears it. */
         return 0;
     }
 
@@ -448,6 +507,15 @@ static int drain_status(uint32_t opcode, uint32_t reply[4],
             (void)XBUS_READ32(XBUS_CMDSTAT);
             excess = 1;
         }
+        /* A byte may arrive just after the reply looked complete.  The idle
+         * window is the only way to see it; treating the first empty poll as
+         * the end would frame it as the next command's reply. */
+        if (xbus_status_idle() != 0) {
+            for (i = 0; i < 16 &&
+                        (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID); i++)
+                (void)XBUS_READ32(XBUS_CMDSTAT);
+            excess = 1;
+        }
         if (excess || (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID))
             xbus_sync = XBUS_SYNC_NEEDED;
 
@@ -516,9 +584,12 @@ int xbus_attach(void)
     }
 
 out:
-    if (rc == 0) {
-        xbus_state = XBUS_STATE_IDLE;
-        xbus_recover_failures = 0;
+    if (rc == 0 && xbus_state != XBUS_STATE_IDLE) {
+        /* Attaching again (media change, re-open) is not a way around the
+         * recovery path: run the same bounded recovery and keep its result.
+         * The recovery budget is never reset here either. */
+        if (xbus_recover_locked() != 0)
+            rc = -1;
     }
     xbus_exit();
     return rc;
@@ -531,8 +602,6 @@ int xbus_reset(void)
     if (xbus_enter())
         return -1;
     rc = xbus_reset_locked();
-    if (rc == 0)
-        xbus_recover_failures = 0;
     xbus_exit();
     return rc;
 }
@@ -551,6 +620,16 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
 
     if (xbus_enter())
         return -8;
+
+    /* Only a proven-idle data path may issue a command: its reply shares
+     * the status FIFO with an unfinished sector transfer, so refusing here
+     * keeps the two from being confused.  This is checked before any MMIO
+     * access. */
+    if (xbus_state != XBUS_STATE_IDLE) {
+        log_str("cd: xbus data path busy; command refused\n");
+        rc = -8;
+        goto out;
+    }
 
     /* A desynced FIFO is resynchronised once, then commands are refused if
      * that failed.  No device reset is issued here. */
@@ -610,26 +689,153 @@ static void drain_data_residue(void)
         (void)XBUS_READ32(XBUS_DATA);
 }
 
-/*
- * A read transfer terminates only when its status reply has been consumed;
- * data availability alone proves nothing (the drive may still be sending the
- * rest of the sector).  If that reply never arrived, the transfer is still
- * outstanding and cannot be drained to a known state because the level-held
- * data-valid flag gives no end marker.
- *
- * A sector is staged and copied to the caller only after the whole transfer
- * completed, so a failed read never leaves old or partial bytes in dst.
- * The staging buffer is file-scope because the driver is single-threaded
- * (see the re-entrancy note); a 2 KiB stack frame in the boot path is
- * avoided.
- */
+/* Staging buffer.  A sector is copied to the caller only after the whole
+ * transfer is proven complete, so a failed read never leaves old or partial
+ * bytes in dst.  File-scope because the driver is single-threaded (see the
+ * re-entrancy note) and a 2 KiB stack frame in the boot path is avoided. */
 static uint8_t xbus_sector[XBUS_SECTOR_SIZE];
+
+/*
+ * Does the staged sector identify itself as `block`?
+ *
+ *   1  it has a CD sector header and the address matches
+ *   0  it has no CD sector header: nothing to compare, so not proof
+ *  -1  it has a header but the address is a different sector
+ *
+ * A mixed stream (stale bytes of an older transfer in front of a new
+ * sector) shifts the header away from offset 12 or changes its address, so
+ * it fails this test.  This is a content check used only for integrity, not
+ * for the FIFO width model (which never inspects data values).
+ */
+static int xbus_sector_ident(uint32_t block, const uint8_t *s)
+{
+    uint32_t rem, minutes, seconds, frames, i;
+
+    for (i = 0; i < 12; i++) {
+        uint8_t want = (i == 0 || i == 11) ? 0x00u : 0xFFu;
+        if (s[i] != want)
+            return 0;
+    }
+    minutes = udivmod32(block, 4500u, &rem);
+    seconds = udivmod32(rem, 75u, &frames);
+    if (s[12] != (uint8_t)minutes || s[13] != (uint8_t)seconds ||
+        s[14] != (uint8_t)frames)
+        return -1;
+    return 1;
+}
+
+/*
+ * One sector transfer: command write, data phase, status reply.
+ *
+ * Returns 0 only for a complete, consistent transfer: exactly one sector of
+ * data arrived before the status reply, that reply framed and matched the
+ * read opcode, the drive reported no error, the status FIFO stayed empty
+ * afterwards, and the sector does not contradict the requested address.
+ * In strict mode the sector must positively identify itself as `block`:
+ * that is the proof a quiet window cannot give, because after a reset the
+ * drive may still deliver bytes of an abandoned transfer.
+ *
+ * dst is written only on success, so a failed transfer never leaves old or
+ * partial bytes in the caller's buffer.
+ */
+static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
+{
+    uint32_t w0, w1, i, rem, minutes, seconds, frames;
+    uint32_t reply[4], len = 0, st = 0;
+    int r;
+
+    xbus_last_block = block;
+    minutes = udivmod32(block, 4500u, &rem);
+    seconds = udivmod32(rem, 75u, &frames);
+    w0 = (0x10u << 24) | (minutes << 16) | (seconds << 8) | frames;
+    w1 = 1u << 24; /* byte 6: sector count */
+
+    xbus_state = XBUS_STATE_COMMAND_PENDING;
+    xbus_write_command(w0, w1);
+
+    for (i = 0; i < XBUS_SECTOR_SIZE; i++) {
+        uint32_t t = XBUS_TIMEOUT;
+
+        for (;;) {
+            uint32_t poll = XBUS_READ32(XBUS_POLL);
+            if (poll & POLL_DATA_VALID)
+                break;
+            if (poll & POLL_STAT_VALID) {
+                /* A status before the whole sector means the data stream
+                 * was shorter than announced: reject instead of committing
+                 * a short sector.  A drive error reported there is still
+                 * reported as such. */
+                uint32_t rp[4], rl = 0, rst = 0;
+                int rr = drain_status(0x10, rp, &rl, &rst);
+                log_str("cd: status before sector end\n");
+                xbus_data_unproven = 1;
+                xbus_state = XBUS_STATE_CANCELLING;
+                if (rr == 0 && (rst & 0x10)) {
+                    drain_data_residue();
+                    return -4;
+                }
+                xbus_sync = XBUS_SYNC_NEEDED;
+                return -2;
+            }
+            if (!t--) {
+                log_str("cd: sector data timeout\n");
+                xbus_sync = XBUS_SYNC_NEEDED;
+                xbus_data_unproven = 1;
+                xbus_state = XBUS_STATE_CANCELLING;
+                return -2;
+            }
+        }
+        xbus_sector[i] = (uint8_t)(XBUS_READ32(XBUS_DATA) & 0xFFu);
+    }
+
+    xbus_state = XBUS_STATE_TRANSFER_ACTIVE;
+
+    if (wait_mask(POLL_STAT_VALID)) {
+        log_str("cd: sector status timeout\n");
+        xbus_sync = XBUS_SYNC_NEEDED;
+        drain_data_residue();
+        xbus_data_unproven = 1;
+        xbus_state = XBUS_STATE_CANCELLING;
+        return -2;
+    }
+
+    r = drain_status(0x10, reply, &len, &st);
+    if (r != 0) {
+        drain_data_residue();
+        xbus_data_unproven = 1;
+        xbus_state = XBUS_STATE_CANCELLING;
+        return read_err(r);
+    }
+    if (st & 0x10) {
+        /* The drive reported a failure.  Its status was consumed, but extra
+         * data bytes cannot be ruled out (the data-valid flag is
+         * level-held), so the data path stays unproven. */
+        drain_data_residue();
+        xbus_data_unproven = 1;
+        xbus_state = XBUS_STATE_CANCELLING;
+        return -4;
+    }
+
+    r = xbus_sector_ident(block, xbus_sector);
+    if (r < 0 || (strict && r == 0)) {
+        log_str(r < 0 ? "cd: sector address mismatch\n"
+                      : "cd: sector identity unverifiable\n");
+        drain_data_residue();
+        xbus_data_unproven = 1;
+        xbus_state = XBUS_STATE_CANCELLING;
+        return -9;
+    }
+
+    if (dst)
+        mem_copy(dst, xbus_sector, XBUS_SECTOR_SIZE);
+    xbus_data_unproven = 0;
+    xbus_state = XBUS_STATE_IDLE;
+    return 0;
+}
 
 int xbus_read_block(uint32_t block, void *dst)
 {
-    uint32_t w0, w1, i;
-    uint32_t rem, minutes, seconds, frames;
-    int rc = 0;
+    int rc;
 
     /* The command carries three binary MSF fields.  Reject an address that
      * cannot be represented before touching the FIFO at all (R-43). */
@@ -637,14 +843,6 @@ int xbus_read_block(uint32_t block, void *dst)
         log_str("cd: read block out of MSF range\n");
         return -7;
     }
-    minutes = udivmod32(block, 4500u, &rem);
-    seconds = udivmod32(rem, 75u, &frames);
-    if (minutes > 99 || seconds > 59 || frames > 74) {
-        log_str("cd: read block out of MSF range\n");
-        return -7;
-    }
-    w0 = (0x10u << 24) | (minutes << 16) | (seconds << 8) | frames;
-    w1 = 1u << 24; /* byte 6: sector count */
 
     if (xbus_enter())
         return -8;
@@ -659,124 +857,38 @@ int xbus_read_block(uint32_t block, void *dst)
 
     /*
      * An earlier transfer may still be delivering bytes.  Completion of that
-     * transfer cannot be guaranteed: its status reply was never consumed and
-     * a quiet FIFO window is only evidence.  Take the bounded safe reset
-     * path, but refuse THIS read even when the reset verified, so no byte of
-     * the old transfer can be accepted as part of the new sector.  The next
-     * read starts from the recovered state.
+     * transfer cannot be guaranteed from a quiet FIFO window, so a device
+     * reset is the only way to cancel it.  After the reset the transfer below
+     * runs in strict mode: it must identify the requested sector before it
+     * may be committed.  If the reset or that proof fails, nothing is
+     * returned and the bounded recovery budget decides whether to stop.
      */
     if (xbus_data_uncertain()) {
-        int recovered = xbus_recover_locked() == 0;
-        log_str(recovered ? "cd: data path recovered; retry read\n"
-                          : "cd: data path recovery failed\n");
-        rc = -8;
-        goto out;
-    }
-
-    xbus_state = XBUS_STATE_COMMAND_PENDING;
-    xbus_write_command(w0, w1);
-
-    /* Wait for either sector data or an error status. */
-    {
-        uint32_t t = XBUS_TIMEOUT;
-        int have_data = 0, saw_status = 0;
-        while (t--) {
-            uint32_t poll = XBUS_READ32(XBUS_POLL);
-            if (poll & POLL_DATA_VALID) {
-                have_data = 1;
-                break;
-            }
-            if (poll & POLL_STAT_VALID) {
-                saw_status = 1;
-                break;
-            }
-        }
-        if (!have_data) {
-            uint32_t reply[4], len = 0, st = 0;
-            int r;
-            /* Neither flag after a full timeout: no reply is coming, and a
-             * second wait would only double the stall. */
-            if (!saw_status) {
-                /* The data phase is outstanding: remember that it must be
-                 * cancelled, and leave the status FIFO to the resync. */
-                if (XBUS_READ32(XBUS_POLL) & POLL_DATA_VALID)
-                    log_str("cd: data FIFO residue after timeout\n");
-                xbus_state = XBUS_STATE_CANCELLING;
-                xbus_sync = XBUS_SYNC_NEEDED;
-                rc = -2;
-                goto out;
-            }
-            r = drain_status(0x10, reply, &len, &st);
-            /* A status without the announced data still leaves a transfer
-             * that may deliver data later. */
-            xbus_state = XBUS_STATE_CANCELLING;
-            if (r == 0) {
-                if (st & 0x10) {
-                    drain_data_residue();
-                    rc = -4;
-                    goto out;
-                }
-                rc = -2; /* a status without data leaves nothing to read */
-                goto out;
-            }
-            rc = read_err(r);
+        if (xbus_recover_locked() != 0) {
+            log_str("cd: data path recovery failed\n");
+            rc = -8;
             goto out;
         }
-    }
-
-    xbus_state = XBUS_STATE_DATA_PENDING;
-
-    /* The drive announces the whole sector; drain it without re-polling.
-     *
-     * CPU reads of the data FIFO advance it by exactly one byte per access,
-     * independent of the CPU access width.  This is the documented reference
-     * behaviour (opera_clio_peek -> opera_xbus_fifo_get_data for every CPU
-     * read, including 32-bit reads) and was verified on 5DO and RePlay3DO.
-     * The XBUS DMA path is different and is not used here.
-     *
-     * No data value is ever inspected to decide the transfer model.
-     *
-     * POLL_DATA_VALID is level-based and stays asserted after the sector has
-     * been consumed (5DO), so it cannot be used to detect an over-transfer;
-     * the drive guarantees exactly one sector once data is announced.
-     */
-    xbus_state = XBUS_STATE_TRANSFER_ACTIVE;
-    for (i = 0; i < XBUS_SECTOR_SIZE; i++)
-        xbus_sector[i] = (uint8_t)(XBUS_READ32(XBUS_DATA) & 0xFFu);
-
-    /* Data completion precedes status completion; the status reply carries
-     * the drive's own error byte.  If it is not there once the sector has
-     * been consumed, the sector was not a complete, consistent transfer
-     * (for example stale bytes from the previous transfer shifted it), so it
-     * is rejected rather than committed. */
-    if (wait_mask(POLL_STAT_VALID)) {
-        xbus_sync = XBUS_SYNC_NEEDED;
-        drain_data_residue();
-        xbus_state = XBUS_STATE_CANCELLING;
-        rc = -2;
-        goto out;
     }
 
     {
-        uint32_t reply[4], len = 0, st = 0;
-        int r = drain_status(0x10, reply, &len, &st);
-        if (r != 0) {
-            drain_data_residue();
-            xbus_state = XBUS_STATE_CANCELLING;
-            rc = read_err(r);
-            goto out;
-        }
-        if (st & 0x10) {
-            drain_data_residue();
-            xbus_state = XBUS_STATE_CANCELLING;
-            rc = -4;
-            goto out;
+        int strict = xbus_state == XBUS_STATE_SCRUB_REQUIRED;
+
+        rc = xbus_transfer_locked(block, dst, strict);
+        if (rc == 0) {
+            xbus_recover_failures = 0;
+        } else if (strict && xbus_state == XBUS_STATE_CANCELLING) {
+            /* A strict transfer that cannot prove itself after a verified
+             * reset is the failure the recovery budget exists for.  A plain
+             * read timeout does not consume it: the next call still gets its
+             * bounded reset attempt. */
+            xbus_recover_failures++;
+            if (xbus_recover_failures >= XBUS_RECOVER_ATTEMPTS) {
+                xbus_state = XBUS_STATE_FAILED;
+                log_str("cd: data path failed; device reset required\n");
+            }
         }
     }
-
-    /* Commit only a complete transfer. */
-    mem_copy(dst, xbus_sector, XBUS_SECTOR_SIZE);
-    xbus_state = XBUS_STATE_IDLE;
 
 out:
     xbus_exit();

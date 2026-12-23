@@ -15,10 +15,14 @@ int xbus_attach(void);
  * bits.  The reply is packed four bytes per word and reply_len bytes are
  * valid.
  *
+ * Only a proven-idle data path may send a command: its reply shares the
+ * status FIFO with an unfinished sector transfer.  In any other state the
+ * command is refused with -8 before any MMIO access.
+ *
  * Returns 0 on success, -1 when no reply byte arrived, -2 for a short or
- * timed-out reply, -3 for an over-response (status residue), -4 for a
- * malformed reply (opcode mismatch) and -8 when the bus is desynchronised
- * and cannot be resynchronised. */
+ * timed-out reply, -3 for an over-response (including a late extra byte),
+ * -4 for a malformed reply (opcode mismatch) and -8 when the bus is
+ * desynchronised or the data path is not idle. */
 int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
                  uint32_t *reply_len, uint32_t *status);
 
@@ -31,21 +35,24 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
 
 /* Read one 2048-byte data sector at an absolute CD frame.
  *
- * A transfer is complete only when its status reply has been consumed.  If a
- * read times out, its data phase may still deliver bytes.  The next read then
- * takes the bounded safe reset path (xbus_recover()) and is itself refused
- * with -8, because a quiet FIFO window is evidence, not proof, that the old
- * transfer finished.  No byte of the old transfer is ever accepted as part
- * of the new sector; the following read starts from the recovered state.
+ * A transfer is complete only when exactly one sector arrived, its status
+ * reply was consumed, the drive reported no error, no extra status byte
+ * followed, and the sector does not contradict the requested address.  After
+ * an abandoned transfer the device FIFOs are reset, but a quiet FIFO window
+ * is evidence, not proof, that the old transfer stopped: the next transfer
+ * then runs in strict mode and is committed only when the sector positively
+ * identifies itself (CD address header) as the requested block.  If that
+ * proof fails, nothing is returned and the bounded recovery budget decides
+ * whether the data path is declared failed.
  *
  * dst is written only after a complete transfer, so a failed read leaves it
  * unchanged.
  *
- * Returns 0 on success, -2 for a timeout, -4 for a drive error, -5 for a
- * malformed reply, -6 for status residue, -7 for an out-of-range MSF and
- * -8 when the bus is desynchronised, an abandoned transfer was not yet
- * resolved or its recovery failed.  The MSF is validated before any MMIO
- * access. */
+ * Returns 0 on success, -2 for a timeout or short transfer, -4 for a drive
+ * error, -5 for a malformed reply, -6 for status residue, -7 for an
+ * out-of-range MSF, -8 when the bus is desynchronised or recovery failed and
+ * -9 when the sector cannot be identified as the requested one.  The MSF is
+ * validated before any MMIO access. */
 int xbus_read_block(uint32_t block, void *dst);
 
 /* Reset the drive FIFOs through the POLL register.  This is a device reset:
@@ -64,7 +71,12 @@ int xbus_reset(void);
  * access acknowledged).  Returns 0 when the bus is usable again, -1 when the
  * bounded attempts are exhausted or the reset cannot be verified.  After
  * that, further calls are refused without touching the bus until
- * xbus_reset() succeeds. */
+ * xbus_reset() succeeds.
+ *
+ * After a reset the data path may still be unproven (a quiet window is not
+ * proof that an old transfer stopped).  That is not hidden here: the next
+ * xbus_read_block() runs in strict mode and must prove the sector before it
+ * is committed. */
 int xbus_recover(void);
 
 /* Software divide (the ARM60 has no divide instruction). */

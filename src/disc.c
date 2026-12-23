@@ -77,14 +77,34 @@ int disc_wait_ready(void)
 {
     uint32_t status = 0;
     int tries;
+    int failures = 0;
+    int proved = 0;
 
     for (tries = 0; tries < 80; tries++) {
         if (drive_status(&status) != 0) {
+            failures++;
             log_str("cd: status command failed\n");
-            /* Bounded recovery attempt: a failed XBUS resync would
-             * otherwise make CD I/O terminal for the rest of the boot. */
-            (void)xbus_recover();
+            if (failures == 1) {
+                /* Bounded recovery attempt: a failed XBUS resync would
+                 * otherwise make CD I/O terminal for the rest of the boot. */
+                log_str("cd: attempting XBUS recovery\n");
+                (void)xbus_recover();
+            } else if (!proved) {
+                /* The reset leaves the data path unproven: only a real
+                 * sector read can prove it before status commands are
+                 * accepted again. */
+                proved = 1;
+                log_str("cd: proving the CD data path\n");
+                if (xbus_read_block(0, sector_buf) != 0) {
+                    log_str("cd: CD data path unusable; giving up\n");
+                    return -1;
+                }
+            } else {
+                log_str("cd: CD transport unusable; giving up\n");
+                return -1;
+            }
         } else {
+            failures = 0;
             log_str("cd status ");
             log_hex(status);
             log_str("\n");

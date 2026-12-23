@@ -84,6 +84,16 @@ static void halt(void)
         ;
 }
 
+/* Stop with a stage name so a boot failure is diagnosable from the log
+ * alone (the only output channel this early). */
+static void halt_stage(const char *stage)
+{
+    log_str("boot failed: ");
+    log_str(stage);
+    log_str("\n");
+    halt();
+}
+
 /* dipir services called by the disc OS. */
 
 /* Per-mode diagnostic slots published by the resident dipir entry.  Each
@@ -192,19 +202,14 @@ void boot_main(uint32_t dram_size)
     REG32(CLIO_ADBIO) = (adbio | ADBIO_OTHERROM) & ~ADBIO_ROM2SEL;
     REG32(CLIO_TIM_SLACK) = 336;
 
-    if (xbus_attach() != 0) {
-        log_str("xbus attach failed\n");
-        halt();
-    }
+    if (xbus_attach() != 0)
+        halt_stage("xbus attach");
     log_str("xbus attached\n");
 
-    if (disc_wait_ready() != 0) {
-        log_str("disc not ready\n");
-        halt();
-    }
-    if (disc_track_start(&first_block) != 0) {
-        halt();
-    }
+    if (disc_wait_ready() != 0)
+        halt_stage("disc not ready");
+    if (disc_track_start(&first_block) != 0)
+        halt_stage("disc track start");
     if (disc_find_label(first_block, label, &label_block) != 0) {
         log_str("no volume label\n");
         halt();
@@ -217,7 +222,7 @@ void boot_main(uint32_t dram_size)
     log_str("\n");
 
     if (disc_read_romtags(table_block, tags, 64, &ntags) != 0)
-        halt();
+        halt_stage("RomTag table");
 
     for (i = 0; i < ntags; i++) {
         if (tags[i].subsystem != 0x0F)
@@ -250,9 +255,9 @@ void boot_main(uint32_t dram_size)
     mem_set(&set, 0, sizeof(set));
 
     if (component_load(table_block, misc_tag, dram_size, disc_last_block(), &set, &misc_addr) != 0)
-        halt();
+        halt_stage("misc component load");
     if (component_load(table_block, os_tag, dram_size, disc_last_block(), &set, &kernel_addr) != 0)
-        halt();
+        halt_stage("OS component load");
     loader_clear_gaps(&set, dram_size);
 
     REG32(BOOTDATA_ADDR) = 1;
@@ -260,7 +265,7 @@ void boot_main(uint32_t dram_size)
     REG32(BOOTDATA_ADDR + 8) = permissions;
 
     if (loader_validate_kernel(kernel_addr, &set, dram_size) != 0)
-        halt();
+        halt_stage("kernel AIF validation");
 
     kernel_version = *(volatile uint8_t *)(kernel_addr + 0x94);
     kernel_revision = *(volatile uint8_t *)(kernel_addr + 0x95);

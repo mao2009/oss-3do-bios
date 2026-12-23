@@ -33,12 +33,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import selectors
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,15 +51,25 @@ from typing import Any, Iterable
 # The 3DO profile commit these values were established from.  The commit is
 # checked against a source checkout when one is selected; the version and the
 # binary digest are checked against the installed validator.
-PINNED_COMMIT = "9aaa99dd771f9aeeb5ad2fed6a2bc958cfbd7885"
+PINNED_COMMIT = "1dacf1af85e782e0456934d6ba350e195eb39b9d"
 PINNED_VERSION = "0.1.0"
-# sha256 of target/release/biosdevkit built from PINNED_COMMIT.
-PINNED_BINARY_SHA256 = (
-    "6e0e934d964a91a2c616d39182cd5b6edb1ddca4796f46be19fcb457948455bd"
-)
+# A validator binary digest depends on OS, toolchain and Cargo features, so no
+# single value is assumed to be universal.  An environment that wants to pin
+# its own build sets $(BIOSDEVKIT_BINARY_SHA256); otherwise the digest that ran
+# is recorded as a note.  The source commit and version are always checked.
+PINNED_BINARY_SHA256: str | None = None
 DEFAULT_REPO = Path.home() / "src" / "BiosDevKit"
 
 # --- limits ---------------------------------------------------------------
+# Inputs are bounded before they are read: the boot ROM is exactly 1 MiB and
+# the ELF that produced it is of the same order.
+ROM_SIZE = 1 << 20
+MAX_ROM_BYTES = 1 << 20
+MAX_ELF_BYTES = 16 << 20
+MAX_TIMEOUT = 3600.0
+MAX_STDOUT_CAP = 64 << 20
+MAX_STDERR_CAP = 16 << 20
+MAX_JSON_CAP = 64 << 20
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_STDOUT = 4 * 1024 * 1024
 DEFAULT_MAX_STDERR = 1 * 1024 * 1024
@@ -105,16 +118,25 @@ CHECK_STATUSES = frozenset({"pass", "fail", "warn", "skip"})
 SUMMARY_KEYS = ("pass", "fail", "warn", "skip")
 SUPPORTED_SCHEMA_VERSIONS = frozenset({1})
 
-# WARN is tolerated only for a documented, approved exception.  The pinned
-# image has exactly one: the first-stage ROM vector page.  The real vector
-# page is installed at runtime by install_vectors() in low DRAM, so the
-# warning describes the static ROM page, not the running system.
-APPROVED_WARNS = {
-    "rom.vector_table": (
-        "first-stage ROM vector page; install_vectors() writes all eight "
-        "entries in low DRAM at runtime"
-    ),
-}
+@dataclass(frozen=True)
+class WarnApproval:
+    """A documented exception for one warning, with its exact condition.
+
+    The check ID alone is never enough: the warning detail, the validator
+    version and (when given) the ROM digest must all match, so a different
+    warning with the same ID fails.
+    """
+    detail: str
+    reason: str
+    validator_version: str
+    rom_sha256: str | None
+    scope: str
+
+
+# No warning is approved for the pinned image: the reset vector table is now
+# part of the ROM (the runtime table is still installed in low DRAM).  An
+# entry here must carry an exact detail and a written reason.
+APPROVED_WARNS: dict[str, WarnApproval] = {}
 
 CI_ENV_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL")
 
@@ -179,8 +201,17 @@ def run_bounded(command: list[str], *, timeout: float, max_stdout: int,
 
     Output is read incrementally; exceeding a cap or the deadline kills the
     whole process group instead of waiting for the child to finish writing.
+
+    The deadline must be a finite, positive number: NaN or infinity would make
+    every comparison false and remove the bound entirely.
     """
     result = CommandResult()
+    if not math.isfinite(timeout) or timeout <= 0:
+        result.error = f"invalid timeout {timeout!r}: it must be finite and positive"
+        return result
+    if max_stdout < 0 or max_stderr < 0:
+        result.error = "output caps must not be negative"
+        return result
     try:
         proc = subprocess.Popen(
             command,
@@ -376,15 +407,20 @@ def check_version(tool: Path, timeout: float, errors: list[str]) -> None:
 
 def check_provenance(tool: Path, source: Path | None, timeout: float,
                      errors: list[str], notes: list[str]) -> None:
+    # The digest of a binary is environment-specific; only an explicitly
+    # configured expectation is enforced.
+    expected = os.environ.get("BIOSDEVKIT_BINARY_SHA256") or PINNED_BINARY_SHA256
     try:
         digest = sha256_file(tool)
     except OSError as error:
         errors.append(f"cannot read {tool}: {error}")
     else:
-        if digest != PINNED_BINARY_SHA256:
+        if expected is None:
+            notes.append(f"validator SHA-256 {digest[:12]}... recorded "
+                         f"(no digest pin in this environment)")
+        elif digest != expected:
             errors.append(
-                f"validator SHA-256 {digest} does not match pinned "
-                f"{PINNED_BINARY_SHA256}"
+                f"validator SHA-256 {digest} does not match pinned {expected}"
             )
         else:
             notes.append(f"validator SHA-256 matches the pin ({digest[:12]}...)")
@@ -487,7 +523,9 @@ def _check_identity(report: dict[str, Any], kind: str, data: bytes | None,
 
 
 def validate_report(report: Any, *, rom: bytes, elf: bytes | None,
-                    exit_code: int | None, approved_warns: set[str],
+                    exit_code: int | None,
+                    approved_warns: dict[str, WarnApproval],
+                    rom_sha256: str,
                     timed_out: bool = False) -> list[str]:
     """Return every reason the report is not an acceptable PASS."""
     errors: list[str] = []
@@ -559,6 +597,8 @@ def validate_report(report: Any, *, rom: bytes, elf: bytes | None,
     if not isinstance(checks, list):
         errors.append("checks is missing or is not a list")
         checks = []
+    # Each element is re-checked for dict-ness below; a string, number or
+    # null in the list must be reported, never raise.
     for index, check in enumerate(checks):
         if not isinstance(check, dict):
             errors.append(f"checks[{index}] is not an object")
@@ -571,8 +611,11 @@ def validate_report(report: Any, *, rom: bytes, elf: bytes | None,
             continue
         if check_id in seen:
             errors.append(f"duplicate check id {check_id!r}")
-        seen[check_id] = str(check_status)
-        if check_status not in CHECK_STATUSES:
+        seen[check_id] = check_status if isinstance(check_status, str) else "?"
+        # The status must be a string before it is used as a dict/set key:
+        # a JSON array or object is unhashable and a bare membership test
+        # would raise instead of reporting a failure.
+        if not isinstance(check_status, str) or check_status not in CHECK_STATUSES:
             errors.append(f"check {check_id}: unknown status {check_status!r}")
             continue
         actual[check_status] += 1
@@ -582,8 +625,27 @@ def validate_report(report: Any, *, rom: bytes, elf: bytes | None,
             errors.append(f"check {check_id} failed: {detail}")
         elif check_status == "skip":
             errors.append(f"check {check_id} was skipped; SKIP is not PASS")
-        elif check_status == "warn" and check_id not in approved_warns:
-            errors.append(f"check {check_id}: unapproved warning: {detail}")
+        elif check_status == "warn":
+            approval = approved_warns.get(check_id)
+            if approval is None:
+                errors.append(f"check {check_id}: unapproved warning: {detail}")
+            else:
+                if approval.validator_version != PINNED_VERSION:
+                    errors.append(
+                        f"check {check_id}: warning approved for validator "
+                        f"{approval.validator_version}, running {PINNED_VERSION}"
+                    )
+                if approval.rom_sha256 is not None and approval.rom_sha256 != rom_sha256:
+                    errors.append(
+                        f"check {check_id}: warning approved for a different "
+                        f"ROM ({approval.rom_sha256[:12]}...), input is "
+                        f"{rom_sha256[:12]}..."
+                    )
+                if detail != approval.detail:
+                    errors.append(
+                        f"check {check_id}: warning detail {detail!r} differs "
+                        f"from the approved {approval.detail!r}"
+                    )
 
     if summary is not None and isinstance(summary, dict) and counts:
         for key in SUMMARY_KEYS:
@@ -615,6 +677,8 @@ def validate_report(report: Any, *, rom: bytes, elf: bytes | None,
             pass  # already reported above
         elif seen[check_id] == "warn" and check_id not in approved_warns:
             pass  # already reported above
+        elif seen[check_id] == "warn":
+            pass  # approved with verified conditions above
 
     # ROM identity is emitted by the pinned validator as rom.sha256.
     if "rom.sha256" in seen:
@@ -671,12 +735,49 @@ def _ci_environment() -> str | None:
     return None
 
 
-def _read_input(path: str, label: str, errors: list[str]) -> bytes | None:
+def _read_input(path: str, label: str, errors: list[str],
+                max_bytes: int, exact: int | None = None) -> bytes | None:
+    """Read a bounded, regular input file.
+
+    Special files (FIFO, device) are rejected before opening: reading them
+    can block forever or never end.  The size is checked both from stat and
+    from the bytes actually read, and a file that changes while it is read is
+    reported instead of being validated with one size and hashed with another.
+    """
     try:
-        return Path(path).read_bytes()
+        info = os.stat(path)
     except OSError as error:
         errors.append(f"cannot read {label} {path}: {error}")
         return None
+    if not stat.S_ISREG(info.st_mode):
+        errors.append(f"cannot read {label} {path}: not a regular file")
+        return None
+    if info.st_size > max_bytes:
+        errors.append(
+            f"cannot read {label} {path}: {info.st_size} bytes, over the "
+            f"{max_bytes} byte limit")
+        return None
+    if exact is not None and info.st_size != exact:
+        errors.append(
+            f"cannot read {label} {path}: {info.st_size} bytes, expected "
+            f"exactly {exact}")
+        return None
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(max_bytes + 1)
+    except OSError as error:
+        errors.append(f"cannot read {label} {path}: {error}")
+        return None
+    if len(data) > max_bytes:
+        errors.append(
+            f"cannot read {label} {path}: grew past the {max_bytes} byte limit")
+        return None
+    if len(data) != info.st_size:
+        errors.append(
+            f"cannot read {label} {path}: changed while it was being read "
+            f"({info.st_size} -> {len(data)} bytes)")
+        return None
+    return data
 
 
 def _print_notes(notes: Iterable[str]) -> None:
@@ -714,8 +815,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="approve an additional warning check (repeatable)")
     args = parser.parse_args(argv)
 
-    if args.timeout <= 0 or args.max_stdout <= 0 or args.max_stderr <= 0 or args.max_json <= 0:
-        parser.error("timeout and output caps must be positive")
+    if not math.isfinite(args.timeout) or not 0 < args.timeout <= MAX_TIMEOUT:
+        parser.error(f"timeout must be finite, positive and at most {MAX_TIMEOUT:g}s")
+    if not 0 < args.max_stdout <= MAX_STDOUT_CAP:
+        parser.error(f"--max-stdout must be between 1 and {MAX_STDOUT_CAP}")
+    if not 0 < args.max_stderr <= MAX_STDERR_CAP:
+        parser.error(f"--max-stderr must be between 1 and {MAX_STDERR_CAP}")
+    if not 0 < args.max_json <= MAX_JSON_CAP:
+        parser.error(f"--max-json must be between 1 and {MAX_JSON_CAP}")
 
     mode = args.mode
     notes: list[str] = []
@@ -725,10 +832,26 @@ def main(argv: list[str] | None = None) -> int:
         notes.append(f"{ci} is set: optional mode is upgraded to required")
 
     errors: list[str] = []
-    approved_warns = set(APPROVED_WARNS) | set(args.allow_warn)
+    approved_warns: dict[str, WarnApproval] = dict(APPROVED_WARNS)
+    for spec in args.allow_warn:
+        check_id, sep, detail = spec.partition("=")
+        if not sep or not check_id or not detail:
+            parser.error("--allow-warn needs CHECK_ID=EXACT_DETAIL")
+        if ci is not None or mode == "strict":
+            # A bare command-line switch must not be able to accept an
+            # arbitrary warning in the formal gate.
+            parser.error("--allow-warn is not accepted in CI or strict mode; "
+                         "add a documented WarnApproval instead")
+        approved_warns[check_id] = WarnApproval(
+            detail=detail,
+            reason="command line (local run only)",
+            validator_version=PINNED_VERSION,
+            rom_sha256=None,
+            scope="local run",
+        )
 
-    rom = _read_input(args.rom, "ROM", errors)
-    elf = _read_input(args.elf, "ELF", errors) if args.elf else None
+    rom = _read_input(args.rom, "ROM", errors, MAX_ROM_BYTES, exact=ROM_SIZE)
+    elf = _read_input(args.elf, "ELF", errors, MAX_ELF_BYTES) if args.elf else None
 
     tool, origin = resolve_tool(args.biosdevkit)
     problem = tool_problem(tool)
@@ -760,13 +883,26 @@ def main(argv: list[str] | None = None) -> int:
     assert rom is not None
     check_provenance(tool, source, args.timeout, errors, notes)
 
-    command = [str(tool), "validate-3do", "--rom", args.rom]
-    if args.elf:
-        command += ["--elf", args.elf]
-    command.append("--json")
-    result = run_bounded(command, timeout=args.timeout,
-                         max_stdout=args.max_stdout,
-                         max_stderr=args.max_stderr)
+    rom_digest = hashlib.sha256(rom).hexdigest()
+
+    # Validate the exact bytes that were checked above, not the path they
+    # came from: a file replaced between the read and the validator run would
+    # otherwise be validated with one identity and reported with another.
+    staged = tempfile.TemporaryDirectory(prefix="biosdevkit-gate-")
+    try:
+        staged_rom = Path(staged.name) / "rom.bin"
+        staged_rom.write_bytes(rom)
+        command = [str(tool), "validate-3do", "--rom", str(staged_rom)]
+        if elf is not None:
+            staged_elf = Path(staged.name) / "image.elf"
+            staged_elf.write_bytes(elf)
+            command += ["--elf", str(staged_elf)]
+        command.append("--json")
+        result = run_bounded(command, timeout=args.timeout,
+                             max_stdout=args.max_stdout,
+                             max_stderr=args.max_stderr)
+    finally:
+        staged.cleanup()
 
     stdout_text = result.stdout.decode("utf-8", "replace")
     if stdout_text and not result.stdout_truncated:
@@ -798,7 +934,8 @@ def main(argv: list[str] | None = None) -> int:
     if report is not _UNPARSED:
         errors.extend(validate_report(
             report, rom=rom, elf=elf, exit_code=result.returncode,
-            approved_warns=approved_warns, timed_out=result.timed_out,
+            approved_warns=approved_warns, rom_sha256=rom_digest,
+            timed_out=result.timed_out,
         ))
         if isinstance(report, dict) and isinstance(report.get("summary"), dict):
             summary = report["summary"]
@@ -807,11 +944,18 @@ def main(argv: list[str] | None = None) -> int:
                 summary.get("pass", "?"), summary.get("fail", "?"),
                 summary.get("warn", "?"), summary.get("skip", "?"),
             ))
-        for check in (report.get("checks") or []) if isinstance(report, dict) else []:
-            if isinstance(check, dict) and check.get("status") == "warn" \
-                    and check.get("id") in approved_warns:
-                print(f"biosdevkit: approved WARN {check.get('id')}: "
-                      f"{APPROVED_WARNS.get(check.get('id'), 'explicitly allowed')}")
+        # The report may have parsed as JSON yet still have the wrong types;
+        # display must never raise after validation already reported errors.
+        display_checks = report.get("checks") if isinstance(report, dict) else None
+        if isinstance(display_checks, list):
+            for check in display_checks:
+                if not isinstance(check, dict) or check.get("status") != "warn":
+                    continue
+                check_id = check.get("id")
+                if not isinstance(check_id, str) or check_id not in approved_warns:
+                    continue
+                approval = approved_warns[check_id]
+                print(f"biosdevkit: approved WARN {check_id}: {approval.reason}")
 
     _print_notes(notes)
     if errors:

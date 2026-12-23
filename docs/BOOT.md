@@ -29,6 +29,10 @@ over low memory. The reset word jumps to the permanent ROM mapping at
 | `0x3C` | overlay release scratch |
 | `0x40` | pending resident reset continuation |
 | `0x60` | decoded DRAM size (private) |
+| `0x68` | early exception marker (`0xE00000NN`) |
+| `0x6C` | early exception return address |
+| `0x70` | early exception SPSR |
+| `0xE0` | early vector table targets (8 words) |
 | `0x100` | `BootData` for the kernel: version, label pointer, permissions |
 | `0x120` | resident 132-byte volume label copy |
 | `0x200` | dipir service table |
@@ -72,6 +76,41 @@ not start with its opcode is reported as an error.  Excess bytes are drained
 been consumed, so it is not used to detect an over-transfer; once data is
 announced the drive supplies exactly one 2048-byte sector, followed by the
 status reply.
+
+### Transfer state model
+
+The data path has one explicit state (`src/xbus.c`): `IDLE`,
+`COMMAND_PENDING`, `DATA_PENDING`, `TRANSFER_ACTIVE`, `CANCELLING`,
+`DRAINING`, `RECOVERING`, `RESET_REQUIRED`, `SCRUB_REQUIRED` and `FAILED`.
+Only `IDLE` permits a normal command or read. A command is refused (no MMIO
+write at all) in any other state, because its reply shares the status FIFO
+with an unfinished sector transfer.
+
+A transfer is complete only when the whole sector arrived, its status reply
+was consumed with the right opcode, the drive reported no error, no extra
+status byte followed in a bounded idle window, and the sector does not
+contradict the requested address. The staged sector is copied to the caller
+only then, so a failed read leaves the destination untouched.
+
+### Reset and abandoned transfers
+
+`POLL_RESET` clears both FIFOs, but it does not stop the drive and there is
+no completion flag or transfer ID in the protocol (checked against the
+documented register set; no such field is assumed). A quiet FIFO window is
+therefore evidence, not proof. After an abandoned transfer the driver
+resets the FIFOs, requires both FIFOs to stay quiet for an idle window, and
+then leaves the state at `SCRUB_REQUIRED` rather than pretending the path is
+clean. The next sector read runs in strict mode: the mode-1 sector header
+(12-byte sync, MSF at offset 12..14) must identify the requested block before
+anything is committed. A stream shifted by stale bytes fails that test even
+when its byte count and status happen to line up. If the proof fails, the
+read is refused and a bounded recovery budget (two verified failures) ends
+in `FAILED`, where no further bus access happens until an explicit device
+reset succeeds.
+
+`xbus_attach()` never forces `IDLE` and never clears that budget: a
+re-attach (for example after a disc change) goes through the same recovery
+path as any other fault.
 
 ## 4. Disc discovery and OS selection
 
@@ -207,13 +246,15 @@ of `make test`).
 
 ### Pin and provenance
 
-The pin is `9aaa99dd771f9aeeb5ad2fed6a2bc958cfbd7885`
-(`mao2009/3do-platform`), version `0.1.0`, binary SHA-256
-`6e0e934d964a91a2c616d39182cd5b6edb1ddca4796f46be19fcb457948455bd`. A
+The pin is `1dacf1af85e782e0456934d6ba350e195eb39b9d`
+(`mao2009/3do-platform` merged with `main`) and version `0.1.0`. A binary
+digest depends on OS, toolchain and Cargo features, so it is not assumed to
+be universal: an environment that wants to pin its own build sets
+`BIOSDEVKIT_BINARY_SHA256`, otherwise the digest that ran is recorded. A
 constant in the gate is not proof that the installed validator is that
 build, so the gate checks the artifact it actually runs:
 
-* the binary's SHA-256 matches the pin;
+* the binary's version (and its SHA-256 when the environment pins one);
 * `biosdevkit --version` reports the pinned version (a `-dirty` suffix
   fails);
 * when a source checkout is selected, its `HEAD` is the pin and its worktree
@@ -281,36 +322,40 @@ passed; until then the ELF is covered by the required ELF and cross checks.
 
 ### WARN policy
 
-A warning is tolerated only when it is approved and documented:
-`rom.vector_table` is the one approved warning. Any other warning fails
-unless explicitly approved with `--allow-warn CHECK_ID`, which is a
-reviewed exception, not a default.
+A warning is tolerated only when it is approved and documented. An approval
+is a `WarnApproval` record: check ID, exact warning detail, reason, validator
+version, and the ROM digest (scope) it applies to. A warning with the same ID
+but a different detail fails. No warning is currently approved for the
+pinned image. `--allow-warn CHECK_ID=EXACT_DETAIL` exists for local runs
+only; it is refused in CI and in strict mode, so a bare command-line switch
+can never accept an arbitrary warning in the formal gate.
 
 ### Resource limits
 
 The validator runs with a deadline and streaming output caps (4 MiB stdout,
 1 MiB stderr by default; `--timeout`, `--max-stdout`, `--max-stderr`,
-`--max-json`). Exceeding a cap or the deadline kills the whole process
-group, so a hung child cannot keep the gate alive. An `OSError` (unreadable
+`--max-json`). The timeout must be finite, positive and at most one hour:
+NaN or infinity is rejected instead of removing the bound. Exceeding a cap or
+the deadline kills the whole process group, so a hung child cannot keep the
+gate alive. Inputs are bounded before they are read: the ROM must be exactly
+1 MiB, the ELF at most 16 MiB, and only regular files are accepted (a FIFO
+or device is rejected without opening it). The gate validates a private copy
+of the exact bytes it hashed, so a file replaced mid-run cannot be validated
+with one identity and reported with another. An `OSError` (unreadable
 or unexecutable binary), invalid UTF-8, and a truncated stream are reported
 as failures with diagnostics, never as tracebacks.
 
-### The one WARN
+### Reset vectors
 
-The current image reports:
+The ROM starts with an eight-entry exception table (`ldr pc, [pc, #0x18]`
+with targets at `0x20..0x3C`): reset jumps to `rom_launcher`, and undefined
+instruction, SWI, prefetch abort, data abort, address exception, IRQ and FIQ
+stop in recorded traps. Once the low-memory overlay is released, `start.S`
+installs an equivalent table in DRAM (`ldr pc, [pc, #0xD8]`, targets at
+`0xE0..0xFC`) before anything else can fault. The traps record a marker,
+the return address and the interrupted CPSR at `0x68`, `0x6C` and `0x70`
+without using a stack, then halt. Later, `install_vectors()` replaces the
+DRAM table with the resident `vec_*` handlers.
 
-```
-WARN rom.vector_table: 1 installed, 6 unhandled, 1 literal slots; targets [03004E6C]
-```
-
-This is expected and benign for this boot ROM. At ROM offset 0 only the
-reset vector is installed (`LDR pc` through the literal at `0x4`, targeting
-`rom_launcher` at `0x03004E6C`); the other six exception words are zero. The
-real vector page is written at runtime by `install_vectors()` into the
-low 64 KiB DRAM page, replacing all eight entries with branches to the
-resident `vec_*` entry points. The warning therefore describes the
-first-stage ROM page, not the running system. Its only residual impact is
-that an exception taken before `install_vectors()` runs is not handled by a
-ROM trap handler; that window is unchanged by this gate. The WARN does not
-fail the validator (`summary: 28 pass, 0 fail, 1 warn, 0 skip`) and is not a
-hardware compatibility claim.
+The validator now reports no `rom.vector_table` warning for this image
+(29 pass, 0 fail, 0 warn).
