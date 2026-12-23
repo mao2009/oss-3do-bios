@@ -7,7 +7,11 @@
 
 #define XBUS_SECTOR_SIZE 2048u
 
-/* Attach to MEI unit 0.  Returns 0 on success. */
+/* Attach to MEI unit 0.  Acknowledges media access (clearing the DIPIR CURRENT
+ * latch through the CLIO reset if it was set), resynchronises the status FIFO
+ * with the common resync, and falls back to the bounded device reset.
+ * Returns 0 on success.  It never forces the data path to IDLE or clears the
+ * recovery budget. */
 int xbus_attach(void);
 
 /* A MEI command is exactly seven bytes.  Builders name each field so a byte
@@ -64,9 +68,16 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
  * an abandoned transfer the device FIFOs are reset, but a quiet FIFO window
  * is evidence, not proof, that the old transfer stopped: the next transfer
  * then runs in strict mode and is committed only when the sector positively
- * identifies itself (CD address header) as the requested block.  If that
- * proof fails, nothing is returned and the bounded recovery budget decides
- * whether the data path is declared failed.
+ * identifies itself (CD address header) as the requested block.
+ *
+ * The MEI data stream is 2048 bytes of cooked user data (the volume label is
+ * at offset 40), so a normal sector has no address header and strict mode
+ * cannot prove it: the read is refused and the bounded recovery budget
+ * decides when the data path is declared failed.  This is deliberate - no
+ * guess is committed - and it means a CD fault can make the drive unusable
+ * until an explicit device reset.  Short data phases cannot be detected at
+ * all while POLL_DATA_VALID is level-held; framing, not content, is what the
+ * driver guarantees.
  *
  * dst is written only after a complete transfer, so a failed read leaves it
  * unchanged.
@@ -91,7 +102,7 @@ int xbus_reset(void);
 /* Recover the bus after a fault.  Handles both FIFO states: status framing is
  * resynchronised, and an unfinished data transfer is cancelled with a bounded
  * device reset followed by reinitialisation (unit selection preserved, media
- * access acknowledged).  Returns 0 when the bus is usable again, -1 when the
+ * access acknowledged, DIPIR latch cleared through the CLIO reset).  Returns 0 when the bus is usable again, -1 when the
  * bounded attempts are exhausted or the reset cannot be verified.  Once the
  * bounded attempts are exhausted, further calls are refused without touching
  * the bus until xbus_reset() succeeds.

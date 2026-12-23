@@ -14,6 +14,11 @@ void xbus_dipir_reset(void);
 #ifndef XBUS_TIMEOUT
 #define XBUS_TIMEOUT 4000000u
 #endif
+/* Whole-transfer budget, shared by every byte wait of one command or sector
+ * read.  The per-byte timeout alone cannot bound a 2048-byte transfer. */
+#ifndef XBUS_TRANSFER_TIMEOUT
+#define XBUS_TRANSFER_TIMEOUT XBUS_TIMEOUT
+#endif
 
 /*
  * MMIO access seam.
@@ -117,6 +122,10 @@ static enum xbus_state xbus_state = XBUS_STATE_IDLE;
  * while the data path was never used.  Cleared only by a proven transfer. */
 static int xbus_data_unproven;
 
+/* Identity result of the last transfer: 1 header matched the block, 0 no
+ * header (cooked data), -1 not reached (failure). */
+static int xbus_last_ident;
+
 /* One sector transfer (defined below the recovery helpers). */
 static int xbus_transfer_locked(uint32_t block, void *dst, int strict);
 
@@ -158,18 +167,53 @@ static uint32_t xbus_recover_failures;
  * non-atomic check-then-set and would need interrupts masked around it.
  */
 static volatile uint32_t xbus_busy;
+static uint32_t xbus_lock_cpsr;
+
+/*
+ * The guard is a check-and-set, so interrupts are masked around it: a plain
+ * read-then-write could be preempted between the two and both contexts would
+ * enter.  ARMv3 has no exclusive load/store, but a single CPU only needs the
+ * interrupt mask; CPSR is saved and restored exactly.  On the host build the
+ * operations are single-threaded and the seam is a no-op.
+ */
+#if defined(__arm__)
+static uint32_t xbus_critical_enter(void)
+{
+    uint32_t cpsr;
+
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
+    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr | 0xC0u)); /* IRQ | FIQ */
+    return cpsr;
+}
+
+static void xbus_critical_exit(uint32_t cpsr)
+{
+    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr));
+}
+#else
+static uint32_t xbus_critical_enter(void) { return 0; }
+static void xbus_critical_exit(uint32_t cpsr) { (void)cpsr; }
+#endif
 
 static int xbus_enter(void)
 {
-    if (xbus_busy)
+    uint32_t cpsr = xbus_critical_enter();
+
+    if (xbus_busy) {
+        xbus_critical_exit(cpsr);
         return -1;
+    }
     xbus_busy = 1;
+    xbus_lock_cpsr = cpsr;
     return 0;
 }
 
 static void xbus_exit(void)
 {
+    uint32_t cpsr = xbus_lock_cpsr;
+
     xbus_busy = 0;
+    xbus_critical_exit(cpsr);
 }
 
 #define XBUS_RESYNC_DRAIN 64u
@@ -517,14 +561,37 @@ static int xbus_ready(void)
     return 0;
 }
 
-static int wait_mask(uint32_t mask)
+/* Remaining polls for the current command/transfer (CR13A-09). */
+static uint32_t xbus_budget;
+
+static void xbus_budget_start(uint32_t budget)
 {
-    uint32_t t = XBUS_TIMEOUT;
-    while (t--) {
-        if (XBUS_READ32(XBUS_POLL) & mask)
+    xbus_budget = budget;
+}
+
+/*
+ * Wait until any bit of mask is set, charging one poll against the shared
+ * budget.  Returns the POLL value on success and stores it in *poll; returns
+ * -1 when the budget is exhausted.  A slow but progressing drive is not
+ * rejected by a per-byte timeout as long as the whole operation fits.
+ */
+static int xbus_wait_poll(uint32_t mask, uint32_t *poll)
+{
+    while (xbus_budget) {
+        uint32_t v = XBUS_READ32(XBUS_POLL);
+        xbus_budget--;
+        if (v & mask) {
+            if (poll)
+                *poll = v;
             return 0;
+        }
     }
     return -1;
+}
+
+static int wait_mask(uint32_t mask)
+{
+    return xbus_wait_poll(mask, 0);
 }
 
 /*
@@ -602,7 +669,16 @@ static int drain_status(uint32_t opcode, uint32_t reply[4],
                 (void)XBUS_READ32(XBUS_CMDSTAT);
             excess = 1;
         }
-        if (excess || (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID))
+        /* The final poll can itself observe a byte that arrived after the
+         * idle window.  It is an over-response too, not a success: report it
+         * and drain it bounded instead of leaving it for the next command. */
+        if (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID) {
+            for (i = 0; i < 16 &&
+                        (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID); i++)
+                (void)XBUS_READ32(XBUS_CMDSTAT);
+            excess = 1;
+        }
+        if (excess)
             xbus_sync = XBUS_SYNC_NEEDED;
 
         if (excess)
@@ -692,6 +768,13 @@ int xbus_reset(void)
     if (xbus_enter())
         return -1;
     rc = xbus_reset_locked();
+    if (rc == 0) {
+        /* An explicit, verified device reset is the documented way out of a
+         * failed recovery: it re-arms the bounded budget.  Internal
+         * automatic resets deliberately do not (a reset/scrub loop would
+         * otherwise never converge). */
+        xbus_recover_failures = 0;
+    }
     xbus_exit();
     return rc;
 }
@@ -710,6 +793,8 @@ int xbus_command_ex(XbusCommand command, volatile uint32_t reply[4],
 
     if (xbus_enter())
         return -8;
+
+    xbus_budget_start(XBUS_TIMEOUT);
 
     /* Only a proven-idle data path may issue a command: its reply shares
      * the status FIFO with an unfinished sector transfer, so refusing here
@@ -851,16 +936,30 @@ static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
     uint32_t reply[4], len = 0, st = 0;
     int r;
 
+    /* Every path to a transfer passes this gate: only IDLE may start a
+     * normal read and only SCRUB_REQUIRED may start a recovery read. */
+    if (xbus_state != XBUS_STATE_IDLE &&
+        xbus_state != XBUS_STATE_SCRUB_REQUIRED) {
+        log_str("cd: transfer in a non-transferable state\n");
+        return -8;
+    }
+
     xbus_cmd_read(block, 1, &command);
 
     xbus_state = XBUS_STATE_COMMAND_PENDING;
     xbus_write_command(command);
 
     for (i = 0; i < XBUS_SECTOR_SIZE; i++) {
-        uint32_t t = XBUS_TIMEOUT;
-
         for (;;) {
-            uint32_t poll = XBUS_READ32(XBUS_POLL);
+            uint32_t poll = 0;
+
+            if (xbus_wait_poll(POLL_DATA_VALID | POLL_STAT_VALID, &poll)) {
+                log_str("cd: sector data timeout\n");
+                xbus_sync = XBUS_SYNC_NEEDED;
+                xbus_data_unproven = 1;
+                xbus_state = XBUS_STATE_CANCELLING;
+                return -2;
+            }
             if (poll & POLL_DATA_VALID)
                 break;
             if (poll & POLL_STAT_VALID) {
@@ -880,14 +979,11 @@ static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
                 xbus_sync = XBUS_SYNC_NEEDED;
                 return -2;
             }
-            if (!t--) {
-                log_str("cd: sector data timeout\n");
-                xbus_sync = XBUS_SYNC_NEEDED;
-                xbus_data_unproven = 1;
-                xbus_state = XBUS_STATE_CANCELLING;
-                return -2;
-            }
         }
+        if (i == 0)
+            xbus_state = XBUS_STATE_DATA_PENDING;
+        else
+            xbus_state = XBUS_STATE_TRANSFER_ACTIVE;
         xbus_sector[i] = (uint8_t)(XBUS_READ32(XBUS_DATA) & 0xFFu);
     }
 
@@ -920,18 +1016,20 @@ static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
     }
 
     r = xbus_sector_ident(block, xbus_sector);
-    if (r < 0 || (strict && r == 0)) {
-        log_str(r < 0 ? "cd: sector address mismatch\n"
-                      : "cd: sector identity unverifiable\n");
+    xbus_last_ident = r;
+    if (r < 0) {
+        log_str("cd: sector address mismatch\n");
         drain_data_residue();
         xbus_data_unproven = 1;
         xbus_state = XBUS_STATE_CANCELLING;
         return -9;
     }
+    if (r == 0)
+        log_str(strict ? "cd: sector has no address header (cooked data)\n"
+                       : "cd: sector has no address header\n");
 
     if (dst)
         mem_copy(dst, xbus_sector, XBUS_SECTOR_SIZE);
-    xbus_data_unproven = 0;
     xbus_state = XBUS_STATE_IDLE;
     return 0;
 }
@@ -949,6 +1047,8 @@ int xbus_read_block(uint32_t block, void *dst)
 
     if (xbus_enter())
         return -8;
+
+    xbus_budget_start(XBUS_TRANSFER_TIMEOUT);
 
     /* Status framing must be usable before touching the bus.  A failed
      * framing state refuses the read without any MMIO access. */
@@ -977,8 +1077,24 @@ int xbus_read_block(uint32_t block, void *dst)
     {
         int strict = xbus_state == XBUS_STATE_SCRUB_REQUIRED;
 
-        rc = xbus_transfer_locked(block, dst, strict);
-        if (rc == 0) {
+        rc = xbus_transfer_locked(block, strict ? 0 : dst, strict);
+        if (rc == 0 && strict && xbus_last_ident != 1) {
+            /* A cooked sector carries no address header, so after a reset the
+             * driver cannot prove that the transfer was not shifted by stale
+             * bytes.  It refuses rather than guess; the bounded budget then
+             * decides when the data path is declared failed. */
+            log_str("cd: strict read could not be proven\n");
+            xbus_state = XBUS_STATE_SCRUB_REQUIRED;
+            xbus_recover_failures++;
+            if (xbus_recover_failures >= XBUS_RECOVER_ATTEMPTS) {
+                xbus_state = XBUS_STATE_FAILED;
+                log_str("cd: data path failed; device reset required\n");
+            }
+            rc = -9;
+        } else if (rc == 0) {
+            if (strict && dst)
+                mem_copy(dst, xbus_sector, XBUS_SECTOR_SIZE);
+            xbus_data_unproven = 0;
             xbus_recover_failures = 0;
         } else if (strict && xbus_state == XBUS_STATE_CANCELLING) {
             /* A strict transfer that cannot prove itself after a verified

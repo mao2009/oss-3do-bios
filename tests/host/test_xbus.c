@@ -80,6 +80,8 @@ static int pending_data_active;
 static int pending_data_sector;
 static uint32_t pending_data_block;
 static uint32_t mmio_reads, mmio_writes;
+/* Called on every DATA read, used to observe the intermediate states. */
+static void (*data_read_hook)(void);
 
 static uint32_t status_count(void) { return status_tail - status_head; }
 static uint32_t data_count(void) { return data_tail - data_head; }
@@ -267,6 +269,8 @@ static uint32_t fake_read(uintptr_t addr)
         update_poll();
         return v;
     case 0x1C0: /* DATA: one data byte per CPU read */
+        if (data_read_hook)
+            data_read_hook();
         v = 0xEEu;
         if (data_count()) {
             v = data_fifo[data_head++];
@@ -331,7 +335,9 @@ static void fake_write(uintptr_t addr, uint32_t v)
 #define XBUS_WRITE32(a, v) fake_write((uintptr_t)(a), (v))
 /* Short timeout so boundary/timeout tests stay fast; the driver only needs
  * the timeout to be longer than the resync idle window. */
-#define XBUS_TIMEOUT 256u
+#define XBUS_TIMEOUT 4096u
+/* The whole-transfer budget must cover a full 2048-byte sector. */
+#define XBUS_TRANSFER_TIMEOUT 16384u
 #include "../../src/xbus.c"
 
 /* ---- firmware-side stubs --------------------------------------------- */
@@ -385,6 +391,7 @@ static void fake_reset(void)
     pending_data_len = 0;
     pending_data_sector = 0;
     pending_data_block = 0;
+    data_read_hook = 0;
     mmio_reads = mmio_writes = 0;
 
     memset((void *)(uintptr_t)PAGE_BASE, 0, PAGE_LEN);
@@ -525,7 +532,7 @@ static void test_status_fifo_residue(void)
     fake_reset();
     status_push(0x02);
     status_push(0x00);
-    for (i = 0; i < 48; i++)
+    for (i = 0; i < 80; i++)
         status_push(0x55);
 
     /* The bounded residue drain runs twice (once for the bytes already
@@ -1144,6 +1151,110 @@ static void test_fault_during_media_change(void)
     CHECK((poll_word() & (POLL_MEDIA | POLL_MEDIA_ACCESS)) == 0);
 }
 
+/* Intermediate states must match their names: the first announced byte is
+ * DATA_PENDING and the rest of the drain is TRANSFER_ACTIVE. */
+static int hook_data_pending, hook_transfer_active;
+static void observe_state(void)
+{
+    if (xbus_state == XBUS_STATE_DATA_PENDING)
+        hook_data_pending = 1;
+    if (xbus_state == XBUS_STATE_TRANSFER_ACTIVE)
+        hook_transfer_active = 1;
+}
+
+static void test_transfer_states_match_names(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    hook_data_pending = hook_transfer_active = 0;
+    data_read_hook = observe_state;
+    data_reply(XBUS_SECTOR_SIZE, 0x11);
+    status_reply(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(hook_data_pending == 1);
+    CHECK(hook_transfer_active == 1);
+    CHECK(xbus_state == XBUS_STATE_IDLE);
+}
+
+/* A transfer may only start from IDLE or SCRUB_REQUIRED; in any other state
+ * no command byte is written. */
+static void test_read_refused_in_untransferable_state(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+
+    fake_reset();
+    xbus_state = XBUS_STATE_COMMAND_PENDING;
+    xbus_recover_failures = XBUS_RECOVER_ATTEMPTS;
+    cmd_len = 0;
+    mmio_writes = 0;
+    CHECK(xbus_read_block(0, buf) == -8);
+    CHECK(cmd_len == 0);
+    CHECK(mmio_writes == 0);
+}
+
+/* An explicit device reset re-arms the bounded recovery; internal resets do
+ * not (see the reset/scrub loop test). */
+static void test_explicit_reset_rearms_budget(void)
+{
+    fake_reset();
+    xbus_recover_failures = XBUS_RECOVER_ATTEMPTS;
+    CHECK(xbus_reset() == 0);
+    CHECK(xbus_recover_failures == 0);
+}
+
+/* A byte that arrives at the very last POLL of the reply window is an
+ * over-response, not a success. */
+static void test_over_response_at_final_poll(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+    const uint8_t rep[2] = { 0x02, 0x00 };
+    const uint8_t late = 0x55;
+
+    fake_reset();
+    status_reply(rep, sizeof(rep));
+    delay_reply(&late, 1, XBUS_REPLY_IDLE);
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -3);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+}
+
+/* A drive that is slow between the command and the first data byte is still
+ * within the shared transfer budget. */
+static void test_slow_drive_within_budget(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    delay_data(XBUS_SECTOR_SIZE, 0x30, 5000);
+    reply_on_command(status, sizeof(status));
+    pending_status_after_data = 1;
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(buf[0] == 0x30);
+}
+
+/*
+ * Documented limitation: POLL_DATA_VALID is level-held, so a short data
+ * phase followed by its status cannot be told apart from a full one.  The
+ * driver only guarantees framing (a whole status reply), never content.
+ */
+static void test_short_data_is_a_documented_limitation(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    data_reply(1000, 0x40);
+    status_reply(status, sizeof(status));
+    memset(buf, 0xCC, sizeof(buf));
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(buf[0] == 0x40);
+    /* Past the real bytes the FIFO reads returned the model's empty value. */
+    CHECK(buf[1000] == 0xEE);
+}
+
 /* The READ packet's byte layout: the sector count is the LAST byte.  The
  * regression is a count written to byte 4, which asks for 65536 sectors. */
 static void test_read_command_bytes(void)
@@ -1257,14 +1368,28 @@ static void test_strict_requires_identity(void)
     CHECK(xbus_data_unproven == 1);
 
     fake_quiesce();
-    /* The reset verifies, but the sector has no header: strict mode cannot
-     * prove it is the requested one, so it is refused rather than assumed. */
+    /* The reset verifies, but a cooked sector has no address header: after an
+     * abandoned transfer the driver cannot prove the stream was not shifted,
+     * so it refuses instead of guessing. */
     data_on_command(XBUS_SECTOR_SIZE, 0x70);
     reply_on_command(status, sizeof(status));
     memset(buf, 0xCC, sizeof(buf));
     CHECK(xbus_read_block(0, buf) == -9);
     CHECK(buf[0] == 0xCC);
-    CHECK(xbus_state == XBUS_STATE_CANCELLING);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
+
+    /* A second unprovable read exhausts the bounded budget. */
+    data_on_command(XBUS_SECTOR_SIZE, 0x71);
+    reply_on_command(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == -9);
+    CHECK(xbus_state == XBUS_STATE_FAILED);
+
+    /* An explicit device reset re-arms the recovery, but the proof problem
+     * remains: cooked data can never be positively identified. */
+    fake_quiesce();
+    CHECK(xbus_reset() == 0);
+    CHECK(xbus_recover_failures == 0);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 }
 
 static void test_strict_rejects_other_sector(void)
@@ -1329,7 +1454,9 @@ static void test_shifted_stream_rejected(void)
     memset(buf, 0xCC, sizeof(buf));
     CHECK(xbus_read_block(0, buf) == -9);
     CHECK(buf[0] == 0xCC);
-    CHECK(xbus_state == XBUS_STATE_CANCELLING);
+    /* The shifted stream has no usable header, so it is unproven rather than
+     * contradictory; the bounded budget decides what happens next. */
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 }
 
 /* The resync-failure branch of a reset must also remember data evidence: a
@@ -1444,6 +1571,12 @@ int main(void)
     test_repeated_faults_bounded();
     test_fault_during_media_change();
     test_reentry_refused();
+    test_transfer_states_match_names();
+    test_read_refused_in_untransferable_state();
+    test_explicit_reset_rearms_budget();
+    test_over_response_at_final_poll();
+    test_slow_drive_within_budget();
+    test_short_data_is_a_documented_limitation();
     test_read_command_bytes();
     test_named_command_bytes();
     test_read_command_msf_boundaries();
