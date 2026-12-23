@@ -201,13 +201,99 @@ biosdevkit validate-3do --rom build/oss-3do-bios.bin \
     --elf build/oss-3do-bios.elf --json
 ```
 
-The gate is pinned to the 3DO-capable BiosDevKit commit
-`9aaa99dd771f9aeeb5ad2fed6a2bc958cfbd7885` (`mao2009/3do-platform`,
-`cargo build --release`). The binary is taken from `$BIOSDEVKIT` when set,
-otherwise from `~/src/BiosDevKit/target/release/biosdevkit`. When no binary
-is installed the gate prints `SKIP` and succeeds, so it is part of
-`make test`; when the validator is present, a non-zero exit fails the gate.
-The JSON report is printed in full, followed by a one-line summary.
+The gate lives in `tools/biosdevkit_gate.py`; its mock-validator tests live in
+`tools/test_biosdevkit_gate.py` and run as `make test-biosdevkit-gate` (part
+of `make test`).
+
+### Pin and provenance
+
+The pin is `9aaa99dd771f9aeeb5ad2fed6a2bc958cfbd7885`
+(`mao2009/3do-platform`), version `0.1.0`, binary SHA-256
+`6e0e934d964a91a2c616d39182cd5b6edb1ddca4796f46be19fcb457948455bd`. A
+constant in the gate is not proof that the installed validator is that
+build, so the gate checks the artifact it actually runs:
+
+* the binary's SHA-256 matches the pin;
+* `biosdevkit --version` reports the pinned version (a `-dirty` suffix
+  fails);
+* when a source checkout is selected, its `HEAD` is the pin and its worktree
+  is clean. If the repository's main checkout has moved, another worktree
+  checked out at the pin is accepted and reported; with no checkout at the
+  pin the gate fails.
+
+Any mismatch fails. There is no silent fallback.
+
+### Binary precedence
+
+1. `--biosdevkit PATH`
+2. `$BIOSDEVKIT`
+3. `~/src/BiosDevKit/target/release/biosdevkit`
+
+An explicitly selected binary (option or environment) that is missing, not
+a regular file, not executable, or the wrong version fails. Only the
+default path may be absent, and only optional mode turns that into SKIP.
+
+### Modes
+
+| Mode | Tool absent | Use |
+| --- | --- | --- |
+| `optional` | SKIP, exit 0 | a developer explicitly asking to skip |
+| `required` (default) | FAIL | `make test`, CI, release |
+| `strict` | FAIL | required plus a verified source checkout |
+
+SKIP is never counted as PASS. When `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`,
+`BUILDKITE` or `JENKINS_URL` is set, optional mode is upgraded to required.
+
+```sh
+make test-biosdevkit                         # required
+make test-biosdevkit BIOSDEVKIT_MODE=optional  # explicit local skip
+make test-biosdevkit-strict                  # source checkout required
+```
+
+`BIOSDEVKIT_SOURCE` selects the source checkout (default in strict mode:
+`~/src/BiosDevKit`). `BIOSDEVKIT_TIMEOUT` overrides the 60 second limit.
+
+### JSON report policy
+
+The report is parsed strictly: only a JSON object is accepted; duplicate
+keys, `NaN`/`Infinity`, invalid UTF-8, invalid JSON, an empty report, more
+than 4 MiB, or nesting deeper than 32 levels fail with a diagnostic instead
+of an exception. When the validator emits `schema_version` it must be a
+supported version, and a `tool` object must agree with the pin.
+
+A report passes only when all of the following hold:
+
+* `platform` is `3do`, `status` is `pass`, and the validator exited zero;
+* `summary` has non-negative integer `pass`/`fail`/`warn`/`skip` counts (not
+  booleans) that match the `checks` array, the counts add up, and there are
+  no unknown count keys;
+* no check has status `fail` or `skip` (a skipped check is not a pass);
+* every required ROM check is present (and every ELF/cross check when an ELF
+  is passed), with no unknown check status or duplicate id;
+* the `rom.sha256` and `rom.size` check details match the ROM bytes, as do
+  any top-level `rom_sha256`/`artifacts.rom` identity fields;
+* `status: fail`, `summary.fail >= 1`, a non-zero exit, or a zero exit with
+a failing status all fail the gate.
+
+The pinned validator does not yet emit an ELF digest. When an `elf.sha256`
+check (or `artifacts.elf.sha256`) appears, the gate binds it to the ELF it
+passed; until then the ELF is covered by the required ELF and cross checks.
+
+### WARN policy
+
+A warning is tolerated only when it is approved and documented:
+`rom.vector_table` is the one approved warning. Any other warning fails
+unless explicitly approved with `--allow-warn CHECK_ID`, which is a
+reviewed exception, not a default.
+
+### Resource limits
+
+The validator runs with a deadline and streaming output caps (4 MiB stdout,
+1 MiB stderr by default; `--timeout`, `--max-stdout`, `--max-stderr`,
+`--max-json`). Exceeding a cap or the deadline kills the whole process
+group, so a hung child cannot keep the gate alive. An `OSError` (unreadable
+or unexecutable binary), invalid UTF-8, and a truncated stream are reported
+as failures with diagnostics, never as tracebacks.
 
 ### The one WARN
 

@@ -65,7 +65,7 @@ $(TEST_BIN4): tests/host/test_xbus.c src/xbus.c src/xbus.h src/mei_reply.c src/m
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_xbus.c src/mei_reply.c -o $@
 
-test: test-host test-rom test-privacy test-biosdevkit
+test: test-host test-rom test-privacy test-biosdevkit-gate test-biosdevkit
 test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -102,13 +102,35 @@ test-rom: $(TARGET).bin
 test-privacy:
 	python3 tools/privacy_check.py
 
-# Optional structural validation with BiosDevKit's 3DO profile.  The gate is
-# pinned to the 3DO-capable commit recorded in tools/biosdevkit_gate.py and
-# prints SKIP (success) when the tool is not installed.
+# BiosDevKit quality gate.  test-biosdevkit is REQUIRED: an absent tool is a
+# failure (CI, release and normal `make test`).  A developer without the tool
+# must ask for optional mode explicitly:
+#
+#   make test-biosdevkit BIOSDEVKIT_MODE=optional
+#
+# BIOSDEVKIT_SOURCE selects a source checkout to verify against the pin;
+# test-biosdevkit-strict always requires one and a clean checkout.
 BIOSDEVKIT ?=
+BIOSDEVKIT_SOURCE ?=
+BIOSDEVKIT_MODE ?= required
+BIOSDEVKIT_TIMEOUT ?= 60
 export BIOSDEVKIT
+BIOSDEVKIT_GATE_ARGS := --mode $(BIOSDEVKIT_MODE) --timeout $(BIOSDEVKIT_TIMEOUT)
+ifneq ($(BIOSDEVKIT_SOURCE),)
+BIOSDEVKIT_GATE_ARGS += --source $(BIOSDEVKIT_SOURCE)
+endif
+
+test-biosdevkit-gate:
+	python3 -m unittest tools/test_biosdevkit_gate.py
+
 test-biosdevkit: $(TARGET).bin $(TARGET).elf
-	python3 tools/biosdevkit_gate.py --rom $(TARGET).bin --elf $(TARGET).elf
+	python3 tools/biosdevkit_gate.py --rom $(TARGET).bin --elf $(TARGET).elf \
+	    $(BIOSDEVKIT_GATE_ARGS)
+
+test-biosdevkit-strict: $(TARGET).bin $(TARGET).elf
+	python3 tools/biosdevkit_gate.py --rom $(TARGET).bin --elf $(TARGET).elf \
+	    --mode strict \
+	    $(if $(BIOSDEVKIT_SOURCE),--source $(BIOSDEVKIT_SOURCE),)
 
 -include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d $(BUILD)/test_mei_reply.d $(BUILD)/test_loader.d
 
@@ -148,4 +170,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-biosdevkit test-sanitize
+.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-biosdevkit test-biosdevkit-gate test-biosdevkit-strict test-sanitize
