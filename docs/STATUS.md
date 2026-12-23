@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 2). ROM SHA-256:
-`f355de83e0f384a6ce6e02d6343e65c7243e25f7722e674f2f145e3739af97fd`
-(26,048 bytes used of 1 MiB).
+Date: 2026-12-23 (round 3). ROM SHA-256:
+`e4c823ed870b50ff35c7fea8f026535996eeea163983455587d204cc5825c1c9`
+(26,008 bytes used of 1 MiB).
 
 ## Verified
 
@@ -44,6 +44,18 @@ the game on 5DO.
   the Operator startup; the remaining gap is XBUS interrupt/completion
   modelling. Tracked in RePlay3DO PR #3.
 * No real hardware test: `HARDWARE_UNVERIFIED`.
+
+## Round 3
+
+| Item | Result |
+| --- | --- |
+| XBUS FIFO width | decided from the FIFO fill level after 512 word reads, never from data values |
+| XBUS replies | drained by protocol length, residue drained, incomplete replies reported as errors |
+| RomTag parser | exact-capacity terminator accepted; overflow and missing terminator rejected; boundary tests |
+| Build | `make test` works from a clean tree; `-MMD -MP` header dependencies |
+| Privacy | current files use `GAME-A` identifiers and no personal paths; `tools/privacy_check.py` in `make test` |
+| RePlay3DO | after fixing missing MEI commands (0x02/0x85/0x09, unknown-command error reply) the disc OS now boots through eventbroker; next blocker is multi-sector CD data consistency (the OS's volume metadata is repaired, not shell/game startup) |
+| Disc swap | 5DO swapped to Disc 2 at frame 33500; the game stayed at the insert-disc prompt, consistent with the still-unimplemented dipir runtime re-entry |
 
 ## Next steps
 
