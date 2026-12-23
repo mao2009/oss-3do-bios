@@ -32,52 +32,59 @@ static int wait_mask(uint32_t mask)
 /*
  * Collect a status reply into a canonical 16-byte big-endian buffer.
  *
- * Returns 0 on success, -1 for an empty reply, -2 for a short reply,
- * -3 when the FIFO produced more than the canonical buffer and -4 for a
+ * Every CPU read of the status FIFO returns exactly one byte on all verified
+ * models (see the file comment), so a reply is framed by its protocol length
+ * rather than by the number of CPU accesses.  The FIFO may go empty between
+ * bytes while the drive is still producing the reply, so each expected byte
+ * is waited for with a bounded timeout instead of treating an empty FIFO as
+ * completion.
+ *
+ * Returns 0 on success, -1 for an empty reply, -2 for a short or timed-out
+ * reply, -3 when the FIFO produced more than the expected reply and -4 for a
  * malformed reply (opcode mismatch).  The drive status byte is written to
  * status when requested; a status of zero is valid.
  */
 static int drain_status(uint32_t opcode, uint32_t reply[4],
                         uint32_t *reply_len, uint32_t *status)
 {
-    uint32_t raw[16];
-    uint32_t count = 0, i, len;
-    uint32_t packed;
-    uint32_t expected = 0;
+    uint8_t bytes[16];
+    uint32_t count = 0, i, len = 0, excess = 0;
+    uint32_t st = 0;
     MeiReplySpec spec;
     int known = mei_reply_spec(opcode, &spec) == 0;
-    int overflow = 0;
-    uint8_t bytes[16];
+    uint32_t expected = known ? spec.length : 0;
 
-    if (known)
-        expected = spec.length;
-
-    while (count < 16 && (REG32(XBUS_POLL) & POLL_STAT_VALID))
-        raw[count++] = REG32(XBUS_CMDSTAT);
-
-    if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
-        overflow = 1;
-        /* Bounded residue drain so the next command starts clean. */
-        for (i = 0; i < 16 && (REG32(XBUS_POLL) & POLL_STAT_VALID); i++)
-            (void)REG32(XBUS_CMDSTAT);
+    if (known) {
+        /* Read exactly the protocol length; an empty FIFO in the middle is a
+         * delayed reply, not the end of it. */
+        for (count = 0; count < expected && count < 16; count++) {
+            if (wait_mask(POLL_STAT_VALID))
+                return -2;
+            bytes[count] = (uint8_t)(REG32(XBUS_CMDSTAT) & 0xFFu);
+        }
+        len = count;
+        if (len < expected)
+            return -2;
+    } else {
+        /* Unknown opcode: no protocol length is known, so collect until the
+         * FIFO stays empty for a bounded idle period or the buffer is full. */
+        uint32_t idle = 0;
+        while (count < 16) {
+            if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
+                bytes[count++] = (uint8_t)(REG32(XBUS_CMDSTAT) & 0xFFu);
+                idle = 0;
+            } else if (++idle > 64) {
+                break;
+            }
+        }
+        len = count;
     }
 
-    /* Data-independent model selection: with four bytes per access a reply
-     * of `expected` bytes needs fewer accesses than bytes. */
-    packed = known && expected && count < expected && count * 4 >= expected;
-
-    if (packed) {
-        len = count * 4;
-        if (len > 16)
-            len = 16;
-        for (i = 0; i < len; i++)
-            bytes[i] = (uint8_t)(raw[i >> 2] >> (8 * (3 - (i & 3))));
-    } else {
-        len = count;
-        if (len > 16)
-            len = 16;
-        for (i = 0; i < len; i++)
-            bytes[i] = (uint8_t)(raw[i] & 0xFFu);
+    /* Anything still pending after the expected reply is an over-response;
+     * drain a bounded residue so the next command starts clean. */
+    for (i = 0; i < 16 && (REG32(XBUS_POLL) & POLL_STAT_VALID); i++) {
+        (void)REG32(XBUS_CMDSTAT);
+        excess = 1;
     }
 
     reply[0] = reply[1] = reply[2] = reply[3] = 0;
@@ -87,14 +94,14 @@ static int drain_status(uint32_t opcode, uint32_t reply[4],
     if (status)
         *status = 0;
 
-    if (overflow)
+    if (excess)
         return -3;
     if (len == 0)
         return -1;
-    if (known && len < expected)
-        return -2;
-    if (status && mei_reply_parse(opcode, bytes, len, status) != 0)
+    if (mei_reply_parse(opcode, bytes, len, &st) != 0)
         return -4;
+    if (status)
+        *status = st;
     return 0;
 }
 
@@ -141,10 +148,13 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
                  uint32_t *reply_len, uint32_t *status)
 {
     uint32_t i;
-    uint32_t local[4];
+    uint32_t local[4] = { 0, 0, 0, 0 };
     uint32_t len = 0;
     int r;
 
+    *reply_len = 0;
+    if (status)
+        *status = 0;
     for (i = 0; i < 4; i++)
         REG32(XBUS_CMDSTAT) = (uint8_t)(w0 >> (24 - 8 * i));
     for (i = 0; i < 3; i++)
@@ -207,10 +217,16 @@ int xbus_read_block(uint32_t block, void *dst)
      * The XBUS DMA path is different and is not used here.
      *
      * No data value is ever inspected to decide the transfer model.
+     *
+     * POLL_DATA_VALID is level-based and stays asserted after the sector has
+     * been consumed (5DO), so it cannot be used to detect an over-transfer;
+     * the drive guarantees exactly one sector once data is announced.
      */
     for (i = 0; i < XBUS_SECTOR_SIZE; i++)
         bytes[i] = (uint8_t)(REG32(XBUS_DATA) & 0xFFu);
 
+    /* Data completion precedes status completion; the status reply carries
+     * the drive's own error byte. */
     if (wait_mask(POLL_STAT_VALID))
         return -2;
 

@@ -55,12 +55,23 @@ and sector data from `0x5C0`.
 The ROM commands the drive with `0x82` (status), `0x02` (spin up), `0x8B`
 (disc info), `0x8D` (session info), `0x8C` (TOC) and `0x10` (read block).
 
-Two access-width behaviours are handled explicitly because emulators and
-hardware references differ: command bytes are written as 32-bit stores
-(one byte per store), and sector data is read as 32-bit words followed by a
-leftover check - if the FIFO still signals data, each read produced one byte
-and the remaining bytes are drained one at a time. This makes the same ROM
-work on both byte-wide and word-wide FIFO models.
+Command bytes are written as 32-bit stores (one byte per store).  Status and
+data FIFO reads are 32-bit loads, and each access consumes exactly one FIFO
+byte on every verified model (reference behaviour, 5DO, RePlay3DO).  No data
+value is inspected to infer the FIFO width, and the XBUS DMA path is not
+used.
+
+Replies are framed by their protocol length (`mei_reply.c`), not by the
+number of CPU accesses.  An empty status FIFO between bytes is a delayed
+reply, not the end of it: each expected byte is waited for with a bounded
+timeout.  A reply that times out, is short, is longer than expected, or does
+not start with its opcode is reported as an error.  Excess bytes are drained
+(bounded) so the next command starts in sync.
+
+`POLL_DATA_VALID` is level-based and stays asserted after the sector has
+been consumed, so it is not used to detect an over-transfer; once data is
+announced the drive supplies exactly one 2048-byte sector, followed by the
+status reply.
 
 ## 4. Disc discovery and OS selection
 
@@ -69,8 +80,10 @@ work on both byte-wide and word-wide FIFO models.
 2. Check disc shape (`DiscId`, first track 1, no multisession, track 1 is
    digital data without audio preemphasis or four-channel flags).
 3. Derive the first physical frame from track 1's TOC MSF
-   (`minute*4500 + second*75 + frame`).
-4. Probe for a valid volume label at `first + 0`, `+225`, `+0`, `+33011`.
+   (`minute*4500 + second*75 + frame`); it must not lie beyond the disc end
+   reported by the disc information reply.
+4. Probe for a valid volume label at `first + 0`, `+225`, `+33011`.  Each
+   probe is bounds-checked against the disc end before reading.
 5. Read the RomTag table from the next sector (32-byte entries, zero
    subsystem terminates).
 6. Select the disc OS (`subsystem 0x0F`, type `0x07`), modern misc

@@ -9,11 +9,48 @@
  * no lead-in subtraction. */
 
 static uint8_t sector_buf[DISC_BLOCK_SIZE] __attribute__((aligned(4)));
+static uint32_t disc_track_first;
 static uint32_t disc_end_block;
+static int disc_media_valid;
 
 uint32_t disc_last_block(void)
 {
-    return disc_end_block;
+    return disc_media_valid ? disc_end_block : 0;
+}
+
+int disc_media_known(void)
+{
+    return disc_media_valid;
+}
+
+uint32_t disc_first_block(void)
+{
+    return disc_media_valid ? disc_track_first : 0;
+}
+
+void disc_invalidate_media(void)
+{
+    disc_media_valid = 0;
+    disc_track_first = 0;
+    disc_end_block = 0;
+}
+
+/* Is the block range [first, first + count) inside the current media?
+ * The disc-information end is treated as the last addressable block
+ * (inclusive), matching the observed MEI reply; the range is rejected when
+ * the end is unknown rather than assumed to be unbounded. */
+int disc_range_ok(uint32_t first, uint32_t count)
+{
+    uint32_t end;
+
+    if (!disc_media_valid || count == 0)
+        return 0;
+    if (first > disc_end_block)
+        return 0;
+    if (first > 0xFFFFFFFFu - (count - 1))
+        return 0;
+    end = first + count - 1;
+    return end <= disc_end_block;
 }
 
 static void delay_50ms(void)
@@ -100,10 +137,17 @@ int disc_track_start(uint32_t *first_block)
     volatile uint32_t reply[4];
     uint32_t len = 0;
 
+    /* A new inquiry replaces any information from earlier media. */
+    disc_invalidate_media();
+
     /* Disc information. */
     uint32_t status = 0;
     if (xbus_command(0x8B000000u, 0, reply, &len, &status) != 0 || len < 7) {
         log_str("cd: disc info failed\n");
+        return -1;
+    }
+    if (status & 0x10) {
+        log_str("cd: disc info drive error\n");
         return -1;
     }
     {
@@ -139,6 +183,8 @@ int disc_track_start(uint32_t *first_block)
     /* Session information (multisession flag). */
     if (xbus_command(0x8D000000u, 0, reply, &len, &status) == 0 && len >= 2) {
         uint32_t flags = xbus_reply_byte(reply, 1);
+        if (status & 0x10)
+            log_str("cd: session info drive error\n");
         log_str("cd session flags=");
         log_hex(flags);
         log_str("\n");
@@ -151,6 +197,10 @@ int disc_track_start(uint32_t *first_block)
     /* Track 1 TOC. */
     if (xbus_command(0x8C000100u, 0, reply, &len, &status) != 0 || len < 8) {
         log_str("cd: TOC failed\n");
+        return -1;
+    }
+    if (status & 0x10) {
+        log_str("cd: TOC drive error\n");
         return -1;
     }
     {
@@ -191,6 +241,12 @@ int disc_track_start(uint32_t *first_block)
         /* Binary MSF components (not BCD), per the MEI protocol. */
         *first_block = minute * 4500u + second * 75u + frame;
     }
+    if (*first_block > disc_end_block) {
+        log_str("cd: track start beyond disc end\n");
+        return -1;
+    }
+    disc_track_first = *first_block;
+    disc_media_valid = 1;
     log_kvhex("cd first_block", *first_block);
     return 0;
 }
@@ -198,11 +254,26 @@ int disc_track_start(uint32_t *first_block)
 int disc_find_label(uint32_t first_block, uint8_t label[DISC_LABEL_SIZE],
                     uint32_t *label_block)
 {
-    static const uint32_t probes[] = { 0, 225, 0, 33011 };
+    /* Candidate offsets of the volume label from track 1's first block.
+     * The table used to list 0 twice; a failed read is retried by the next
+     * probe only when it has a distinct offset, so the duplicate was
+     * removed.  Ranges are checked against the disc end before reading. */
+    static const uint32_t probes[] = { 0, 225, 33011 };
     uint32_t i;
 
     for (i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
-        uint32_t phys = first_block + probes[i];
+        uint32_t phys;
+        if (first_block > 0xFFFFFFFFu - probes[i]) {
+            log_str("cd: label probe overflow\n");
+            continue;
+        }
+        phys = first_block + probes[i];
+        if (!disc_range_ok(phys, 1)) {
+            log_str("cd: label probe beyond disc end ");
+            log_hex(phys);
+            log_str("\n");
+            continue;
+        }
         {
             int rr = xbus_read_block(phys, sector_buf);
             if (rr != 0) {
@@ -230,6 +301,10 @@ int disc_read_romtags(uint32_t table_block, RomTag *tags, uint32_t max_tags,
     uint32_t i;
     int n;
 
+    if (!disc_range_ok(table_block, 1)) {
+        log_str("cd: RomTag block beyond disc end\n");
+        return -1;
+    }
     if (xbus_read_block(table_block, sector_buf) != 0) {
         log_str("cd: RomTag read failed\n");
         return -1;

@@ -1,8 +1,9 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 5). ROM SHA-256:
-`f96365cd746bed64512c5368e88a0e77dc977c1d8931a9c78ec077ae8e43bfe3`
-(28,444 bytes used of 1 MiB, reproducible build).
+Date: 2026-12-23 (round 6). ROM SHA-256:
+`eab46ec2d2765cdb1ec95c14424c640effc963af6566c41e494556c7a5c56343`
+(29,308 bytes used of 1 MiB, reproducible build: two clean builds produced the
+same hash).
 
 ## Verified
 
@@ -16,9 +17,9 @@ Date: 2026-12-23 (round 5). ROM SHA-256:
 | OS + misc component load and relocation | boot log: records `0x14000`, `0x18000`, `0x28000`, `0x38000` |
 | Kernel handoff | boot log `handoff`; disc OS prints `Sherry`, `Operator`, `FileSystem` |
 | Disc OS boots to the shell | 5DO: `operamath`, `graphics`, `audio`, `lmadm`, `eventbroker`, `Press STOP to quit` |
-| Commercial game starts | 5DO: GAME-A-DISC-01 reaches the title screen and the intro video |
-| Input reaches the game | 5DO: START pauses the movie, A advances it |
-| Ten minutes of continuous play | 5DO: 36,000 frames with scripted A presses; the game advanced through Disc 1 scenes and requested Disc 2 (`INSERT DISH 2`) |
+| Commercial game starts | 5DO: GAME-A-DISC-01 reaches its opening scene (round 5: title screen and intro video; round 6 re-checked the opening scene at 15,000 frames with the final ROM) |
+| Input reaches the game | Round 5 only (5DO: START pauses the movie, A advances it). Not re-verified in round 6 |
+| Ten minutes of continuous play | Round 5 only (5DO: 36,000 frames with scripted A presses; the game requested Disc 2). Not re-verified in round 6 |
 | Audio output | 5DO: 83 s stereo 44.1 kHz WAV, 89% non-zero samples, peak 29951 (correctness not verified) |
 | Splash logo | 5DO screenshot, centred; see `SPLASH.md` |
 
@@ -100,6 +101,27 @@ not implemented).
 RePlay3DO: the disc OS reaches eventbroker. The first unmapped access is a wild
 pointer dereference at PC `0x1cd3c` (reads `0xea0000b0`); the run then ends at the
 IRQ vector. This is a corrupted OS data structure, not a CD data path failure.
+
+## Round 6
+
+| Item | Result |
+| --- | --- |
+| R-30 LoadSet bound | `component_load` rejects an existing `count > LOADER_MAX_COMPONENTS` before touching memory, and rejects `plan_count > MAX - set->count` before the copy pass. Host test `tests/host/test_loader.c` covers below/at/over the limit, misc+OS accumulation, an invalid existing count, an unknown disc end, and that a rejected plan leaves the destinations and the LoadSet unchanged; it runs under ASan/UBSan |
+| R-31 FIFO delay | status replies are framed by protocol length: each expected byte is waited for with a bounded timeout, so an empty FIFO mid-reply is not treated as completion |
+| R-32 packed guess | the length-derived packed model is removed; one byte per CPU access is the single status model |
+| R-33/R-34 disc range | track start, disc end and media validity are tracked; label probes, RomTag reads and component sector ranges are checked against the disc end; an unknown end is rejected instead of skipped; a new inquiry invalidates the previous media information |
+| R-35 drive status | the status byte is checked for disc information and TOC (error bit 0x10); a session-information error is logged |
+| R-36 resync | excess status bytes are drained in a bounded loop; no automatic device reset is issued |
+| R-38 AIF | the four header words must be ARM branches, RO/RW/ZI are overflow-checked against usable DRAM, and RO must cover the headers; verified against the AIF of a commercial disc OS kernel |
+| R-39 RomTag probes | the duplicate `0` probe is removed; every probe is bounds-checked |
+| Documentation | `docs/BOOT.md` FIFO and disc-probe text updated to the actual implementation |
+| 5DO regression | the final ROM boots the disc OS and reaches GAME-A-DISC-01's opening scene (15,000 frames, captured frame) |
+| Quality gates | clean build, ISA check, 1 MiB ROM check, host tests, privacy check, ASan/UBSan, 200k fuzz, reproducible build: pass |
+
+Not done in round 6: dipir runtime re-entry, warm reset, disc-swap continuation,
+save/load/NVRAM, SectorECC, ROM file service, biosdevkit 3DO support. Input-driven
+progress past the opening scene was not re-verified (no input script format is
+documented for the CLI).
 
 ## Next steps
 

@@ -43,6 +43,7 @@ all: $(TARGET).bin $(TARGET).sha256
 HOSTCC ?= cc
 TEST_BIN := $(BUILD)/test_disc_parse
 TEST_BIN2 := $(BUILD)/test_mei_reply
+TEST_BIN3 := $(BUILD)/test_loader
 
 $(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/util.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
@@ -51,6 +52,11 @@ $(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/
 $(TEST_BIN2): tests/host/test_mei_reply.c src/mei_reply.c src/mei_reply.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_mei_reply.c src/mei_reply.c -o $@
+
+# The loader is firmware code; the test supplies its hardware stubs.
+$(TEST_BIN3): tests/host/test_loader.c src/loader.c src/loader.h src/hw.h src/xbus.h src/log.h src/util.h | $(BUILD)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
+	    tests/host/test_loader.c src/loader.c -o $@
 
 test: test-host test-rom test-privacy
 test-sanitize: | $(BUILD)
@@ -63,13 +69,18 @@ test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
 	    tests/host/fuzz_disc_parse.c src/disc_parse.c -o $(BUILD)/fuzz_san
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
+	    -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    tests/host/test_loader.c src/loader.c -o $(BUILD)/test_loader_san
 	./$(BUILD)/test_san
 	./$(BUILD)/test_mei_san
+	./$(BUILD)/test_loader_san
 	./$(BUILD)/fuzz_san
 
-test-host: $(TEST_BIN) $(TEST_BIN2)
+test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3)
 	./$(TEST_BIN)
 	./$(TEST_BIN2)
+	./$(TEST_BIN3)
 
 test-rom: $(TARGET).bin
 	python3 tools/check_rom.py $(TARGET).bin
@@ -77,7 +88,7 @@ test-rom: $(TARGET).bin
 test-privacy:
 	python3 tools/privacy_check.py
 
--include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d $(BUILD)/test_mei_reply.d
+-include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d $(BUILD)/test_mei_reply.d $(BUILD)/test_loader.d
 
 $(BUILD):
 	mkdir -p $(BUILD)
