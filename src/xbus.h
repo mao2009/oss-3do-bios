@@ -38,11 +38,16 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
 int xbus_read_block(uint32_t block, void *dst);
 
 /* Reset the drive FIFOs through the POLL register.  This is a device reset:
- * only use it with a documented reason, never unconditionally. */
+ * only use it with a documented reason, never unconditionally.  Framing is
+ * re-established afterwards (late in-flight bytes are drained and the FIFO
+ * must stay quiet); if it cannot be, the bus stays failed until a later
+ * xbus_recover() or reset succeeds.  The selected MEI unit is preserved. */
 void xbus_reset(void);
 
 /* Resynchronise the status FIFO after an abnormal reply.  Returns 0 on
- * success; on failure later commands are refused until this succeeds. */
+ * success; on failure later commands are refused until this succeeds.  After
+ * repeated failures further calls are refused without touching the bus until
+ * xbus_reset() clears the FIFO state. */
 int xbus_recover(void);
 
 /* Software divide (the ARM60 has no divide instruction). */

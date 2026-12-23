@@ -23,6 +23,7 @@
 
 #define REG_POLL_INDEX    ((XBUS_POLL - PAGE_BASE) / 4)
 #define REG_SETEXP_INDEX  ((XBUS_SETEXPCTL - PAGE_BASE) / 4)
+#define REG_SEL_INDEX     ((XBUS_SEL - PAGE_BASE) / 4)
 
 #define CHECK(cond)                                                          \
     do {                                                                     \
@@ -55,6 +56,11 @@ static int delayed_active;
 static uint8_t pending_reply[16];
 static uint32_t pending_len;
 static int pending_active;
+/* Sector delivered on the next complete command, so a residue flush before
+ * that command cannot consume it. */
+static uint32_t pending_data_len;
+static uint8_t pending_data_seed;
+static int pending_data_active;
 static uint32_t mmio_reads, mmio_writes;
 
 static uint32_t status_count(void) { return status_tail - status_head; }
@@ -118,6 +124,15 @@ static void reply_on_command(const uint8_t *p, uint32_t n)
     pending_active = 1;
 }
 
+/* Queue sector data that the fake drive produces once the next command has
+ * been written. */
+static void data_on_command(uint32_t n, uint8_t seed)
+{
+    pending_data_len = n;
+    pending_data_seed = seed;
+    pending_data_active = 1;
+}
+
 static void maybe_release_delayed(void)
 {
     uint32_t i;
@@ -176,7 +191,8 @@ static void fake_write(uintptr_t addr, uint32_t v)
             status_head = status_tail = 0;
             data_head = data_tail = 0;
             data_announced = data_held = 0;
-            delayed_active = 0;
+            /* A FIFO reset does not stop a reply already in flight: keep the
+             * delayed bytes so the driver has to resynchronise after it. */
         }
         update_poll();
         break;
@@ -188,6 +204,10 @@ static void fake_write(uintptr_t addr, uint32_t v)
             status_reply(pending_reply, pending_len);
             pending_active = 0;
         }
+        if (pending_data_active && cmd_len % 7 == 0) {
+            data_reply(pending_data_len, pending_data_seed);
+            pending_data_active = 0;
+        }
         update_poll();
         break;
     default:
@@ -198,6 +218,9 @@ static void fake_write(uintptr_t addr, uint32_t v)
 
 #define XBUS_READ32(a) fake_read((uintptr_t)(a))
 #define XBUS_WRITE32(a, v) fake_write((uintptr_t)(a), (v))
+/* Short timeout so boundary/timeout tests stay fast; the driver only needs
+ * the timeout to be longer than the resync idle window. */
+#define XBUS_TIMEOUT 256u
 #include "../../src/xbus.c"
 
 /* ---- firmware-side stubs --------------------------------------------- */
@@ -235,11 +258,15 @@ static void fake_reset(void)
     delayed_len = delayed_after = 0;
     pending_active = 0;
     pending_len = 0;
+    pending_data_active = 0;
+    pending_data_len = 0;
     mmio_reads = mmio_writes = 0;
 
     memset((void *)(uintptr_t)PAGE_BASE, 0, PAGE_LEN);
     xb[REG_SETEXP_INDEX] = EXPCTL_CPUHASXBUS;
     xbus_sync = XBUS_SYNC_OK;
+    xbus_recover_failures = 0;
+    xbus_data_dirty = 0;
     update_poll();
 }
 
@@ -532,6 +559,155 @@ static void test_drive_error_before_data(void)
     CHECK(xbus_read_block(0, buf) == -4);
 }
 
+static void test_resync_drain_bound_quiet(void)
+{
+    uint32_t i;
+
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    for (i = 0; i < XBUS_RESYNC_DRAIN; i++)
+        status_push(0x55);
+    /* Exactly the drain bound, then quiet: the idle window must still be
+     * observed before this counts as a clean FIFO. */
+    CHECK(xbus_recover() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(status_count() == 0);
+}
+
+static void test_resync_late_byte_after_drain_bound(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0, i;
+    const uint8_t late[2] = { 0x22, 0x33 };
+
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    for (i = 0; i < XBUS_RESYNC_DRAIN; i++)
+        status_push(0x55);
+    /* The FIFO is empty exactly at the drain bound, then a late byte arrives
+     * inside the idle window: the drain bound alone must not declare a
+     * resync. */
+    delay_reply(late, sizeof(late), 5);
+    CHECK(xbus_recover() == -1);
+    CHECK(xbus_sync == XBUS_SYNC_FAILED);
+
+    /* A failed resync is never followed by a command. */
+    cmd_len = 0;
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -8);
+    CHECK(cmd_len == 0);
+}
+
+static void test_recovery_permanent_failure(void)
+{
+    uint32_t i;
+
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    for (i = 0; i < 200; i++)
+        status_push(0x55);
+
+    CHECK(xbus_recover() == -1);
+    CHECK(xbus_sync == XBUS_SYNC_FAILED);
+    CHECK(xbus_recover() == -1);
+
+    /* The recovery budget is exhausted: no further FIFO drains happen. */
+    mmio_reads = 0;
+    CHECK(xbus_recover() == -1);
+    CHECK(mmio_reads == 0);
+    CHECK(xbus_sync == XBUS_SYNC_FAILED);
+
+    /* A device reset clears the FIFO and restores framing. */
+    xbus_reset();
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(xbus_recover() == 0);
+}
+
+static void test_reset_reestablishes_framing(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+    const uint8_t late[2] = { 0x22, 0x33 };
+    const uint8_t rep[2] = { 0x02, 0x00 };
+
+    fake_reset();
+    status_push(0x55);
+    data_reply(8, 0x10);
+    /* The reply is already in flight when the FIFO is reset. */
+    delay_reply(late, sizeof(late), 5);
+    xbus_sync = XBUS_SYNC_FAILED;
+    xbus_data_dirty = 1;
+
+    xbus_reset();
+    /* Residue is gone, the in-flight reply was drained by the resync, and
+     * framing was observed rather than assumed. */
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(status_count() == 0);
+    CHECK(data_count() == 0);
+    CHECK(!xbus_data_dirty);
+    /* Device selection is a separate register, preserved by a FIFO reset. */
+    CHECK(xb[REG_SEL_INDEX] == 0);
+
+    status_reply(rep, sizeof(rep));
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == 0);
+    CHECK(len == 2);
+}
+
+static void test_timeout_no_reply(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    CHECK(xbus_read_block(0, buf) == -2);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+    CHECK(xbus_data_dirty);
+
+    data_on_command(XBUS_SECTOR_SIZE, 0x22);
+    reply_on_command(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(buf[0] == 0x22);
+    CHECK(!xbus_data_dirty);
+}
+
+static void test_next_read_after_timeout(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    /* A sector arrives but its status reply never does: the read times out
+     * with data still queued. */
+    data_reply(XBUS_SECTOR_SIZE + 40, 0x40);
+    CHECK(xbus_read_block(0, buf) == -2);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+    CHECK(xbus_data_dirty);
+
+    /* The next read must discard that residue before its own command, or the
+     * stale bytes would be returned as its first sector bytes. */
+    data_on_command(XBUS_SECTOR_SIZE, 0x70);
+    reply_on_command(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(buf[0] == 0x70);
+    CHECK(buf[XBUS_SECTOR_SIZE - 1] ==
+          (uint8_t)(0x70 + XBUS_SECTOR_SIZE - 1));
+    CHECK(data_count() == 0);
+    CHECK(!xbus_data_dirty);
+}
+
+static void test_simultaneous_data_and_status(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    data_reply(XBUS_SECTOR_SIZE, 0x11);
+    status_reply(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(buf[0] == 0x11);
+    CHECK(data_count() == 0);
+    CHECK(status_count() == 0);
+}
+
 int main(void)
 {
     void *p;
@@ -554,7 +730,11 @@ int main(void)
     test_status_fifo_residue();
     test_resync_success();
     test_resync_momentary_empty();
+    test_resync_drain_bound_quiet();
+    test_resync_late_byte_after_drain_bound();
     test_resync_failure_and_recovery();
+    test_recovery_permanent_failure();
+    test_reset_reestablishes_framing();
     test_sector_read_refused();
     test_invalid_msf_no_mmio();
     test_media_change();
@@ -562,6 +742,9 @@ int main(void)
     test_sector_read_and_level_held_data();
     test_data_fifo_residue();
     test_drive_error_before_data();
+    test_timeout_no_reply();
+    test_next_read_after_timeout();
+    test_simultaneous_data_and_status();
 
     printf("xbus tests: PASS\n");
     return 0;

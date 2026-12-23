@@ -4,7 +4,11 @@
 #include "hw.h"
 #include "log.h"
 
+/* Overridable so host tests can exercise timeout paths without polling a
+ * production-sized budget. */
+#ifndef XBUS_TIMEOUT
 #define XBUS_TIMEOUT 4000000u
+#endif
 
 /*
  * MMIO access seam.
@@ -35,9 +39,16 @@
  */
 
 /*
- * FIFO synchronisation state.  An abnormal reply marks the bus as needing
- * resynchronisation once; a failed resynchronisation leaves it failed and
- * every command and sector read is refused until xbus_recover() succeeds.
+ * FIFO synchronisation state.  Invariants:
+ *   OK     - the status FIFO is framed; commands may be sent.
+ *   NEEDED - an abnormal reply or timeout was seen.  The next command path
+ *            performs exactly one bounded resync and then either proceeds
+ *            (OK) or refuses (FAILED).  A command is never sent after a
+ *            failed resync.
+ *   FAILED - the resync or an explicit recovery failed.  Commands and
+ *            sector reads are refused until xbus_recover() succeeds or
+ *            xbus_reset() re-establishes framing.  A normal retry never
+ *            clears FAILED; only recovery or reset can.
  */
 enum xbus_sync_state {
     XBUS_SYNC_OK = 0, /* FIFOs are framed */
@@ -46,6 +57,16 @@ enum xbus_sync_state {
 };
 
 static enum xbus_sync_state xbus_sync = XBUS_SYNC_OK;
+
+/* Consecutive failed explicit recoveries.  The normal resync retry in
+ * xbus_ready() is not counted: it happens at most once per NEEDED
+ * transition and cannot retry once the state is FAILED. */
+static uint32_t xbus_recover_failures;
+
+/* Set when a failed read may have left data bytes behind.  The next read
+ * discards one sector's worth before sending its command, so stale data can
+ * never be returned as the start of the next sector. */
+static int xbus_data_dirty;
 
 #define XBUS_RESYNC_DRAIN 64u
 /* Polls without a pending byte before the FIFO counts as quiet.  This is a
@@ -65,6 +86,9 @@ static int xbus_resync(void)
     uint32_t drained = 0;
     uint32_t idle = 0;
 
+    /* idle counts consecutive polls without a pending status byte.  It is
+     * reset only by an actual byte, never by reaching the drain bound, so
+     * the bound alone can never prove the FIFO quiet. */
     while (drained < XBUS_RESYNC_DRAIN) {
         if (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID) {
             (void)XBUS_READ32(XBUS_CMDSTAT);
@@ -75,21 +99,46 @@ static int xbus_resync(void)
             return 0;
         }
     }
-    /* Drain bound reached: the FIFO is in sync only if nothing is pending. */
-    if (!(XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID)) {
-        xbus_sync = XBUS_SYNC_OK;
-        return 0;
+
+    /* Drain bound reached.  Keep requiring the idle window: a byte that
+     * arrives just after the bound is a still-active reply, not a clean
+     * FIFO, and must not be left for the next command. */
+    while (idle < XBUS_RESYNC_IDLE) {
+        if (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID) {
+            xbus_sync = XBUS_SYNC_FAILED;
+            return -1;
+        }
+        idle++;
     }
-    xbus_sync = XBUS_SYNC_FAILED;
-    return -1;
+    xbus_sync = XBUS_SYNC_OK;
+    return 0;
 }
 
+#define XBUS_RECOVER_ATTEMPTS 2u
+
 /* Explicit recovery entry for callers that know the bus may be desynced.
- * This is the only way out of XBUS_SYNC_FAILED. */
+ * This is the only way out of XBUS_SYNC_FAILED (besides a device reset).
+ *
+ * A recovery retry is budgeted, unlike the single normal retry in
+ * xbus_ready(): once repeated recoveries fail, further drains are
+ * meaningless until xbus_reset() clears the FIFOs, so they are refused with
+ * a diagnostic instead of spinning on the bus. */
 int xbus_recover(void)
 {
+    if (xbus_sync == XBUS_SYNC_FAILED &&
+        xbus_recover_failures >= XBUS_RECOVER_ATTEMPTS) {
+        log_str("xbus: recovery failed repeatedly; reset required\n");
+        return -1;
+    }
+
     xbus_sync = XBUS_SYNC_NEEDED;
-    return xbus_resync();
+    if (xbus_resync() != 0) {
+        xbus_recover_failures++;
+        log_str("xbus: recovery resync failed\n");
+        return -1;
+    }
+    xbus_recover_failures = 0;
+    return 0;
 }
 
 /* Gate every command path.  A failed resynchronisation keeps the bus
@@ -98,8 +147,10 @@ static int xbus_ready(void)
 {
     if (xbus_sync == XBUS_SYNC_FAILED)
         return -1;
-    if (xbus_sync == XBUS_SYNC_NEEDED && xbus_resync() != 0)
+    if (xbus_sync == XBUS_SYNC_NEEDED && xbus_resync() != 0) {
+        log_str("xbus: resync failed after abnormal reply\n");
         return -1;
+    }
     return 0;
 }
 
@@ -246,8 +297,18 @@ void xbus_reset(void)
 {
     XBUS_WRITE32(XBUS_POLL, POLL_RESET);
     XBUS_WRITE32(XBUS_POLL, 0);
-    /* The FIFOs are reset, so any framing state derived from them is void. */
-    xbus_sync = XBUS_SYNC_OK;
+    xbus_recover_failures = 0;
+    xbus_data_dirty = 0;
+    /*
+     * POLL_RESET clears both FIFOs, but a reply already in flight can still
+     * arrive afterwards, so an unconditional OK would be an assumption
+     * rather than an observation.  Re-establish framing with the bounded
+     * resync (it drains late bytes and requires the idle window) and leave
+     * the state FAILED if the FIFO does not settle.  Device selection
+     * (XBUS_SEL) is a separate register and is preserved by a FIFO reset.
+     */
+    xbus_sync = XBUS_SYNC_NEEDED;
+    (void)xbus_resync();
 }
 
 int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
@@ -318,6 +379,18 @@ static void drain_data_residue(void)
         (void)XBUS_READ32(XBUS_DATA);
 }
 
+/*
+ * Discard one sector's worth of data after a timed-out read.  The drive sends
+ * at most one sector per read command, so this bound covers any residue from
+ * it.  POLL_DATA_VALID is level-held on 5DO and cannot end the loop.
+ */
+static void drain_data_sector(void)
+{
+    uint32_t i;
+    for (i = 0; i < XBUS_SECTOR_SIZE; i++)
+        (void)XBUS_READ32(XBUS_DATA);
+}
+
 int xbus_read_block(uint32_t block, void *dst)
 {
     uint8_t *bytes = (uint8_t *)dst;
@@ -342,6 +415,14 @@ int xbus_read_block(uint32_t block, void *dst)
     if (xbus_ready() != 0) {
         log_str("cd: xbus not resynchronised; read refused\n");
         return -8;
+    }
+
+    /* A timed-out read may have left data bytes behind.  No command for this
+     * read has been sent yet, so anything in the FIFO belongs to the old
+     * transfer and must not be returned as this sector. */
+    if (xbus_data_dirty) {
+        drain_data_sector();
+        xbus_data_dirty = 0;
     }
 
     for (i = 0; i < 4; i++)
@@ -370,17 +451,27 @@ int xbus_read_block(uint32_t block, void *dst)
             /* Neither flag after a full timeout: no reply is coming, and a
              * second wait would only double the stall. */
             if (!saw_status) {
+                /* No data and no status after a full timeout.  A late data
+                 * byte would be read as the start of the next sector, so
+                 * record that the data FIFO is suspect; the next read
+                 * discards it before sending its command.  The status FIFO
+                 * is left to the resync triggered by NEEDED. */
+                if (XBUS_READ32(XBUS_POLL) & POLL_DATA_VALID)
+                    log_str("cd: data FIFO residue after timeout\n");
+                xbus_data_dirty = 1;
                 xbus_sync = XBUS_SYNC_NEEDED;
                 return -2;
             }
             r = drain_status(0x10, reply, &len, &st);
             if (r == 0) {
+                xbus_data_dirty = 1; /* data may still follow this status */
                 if (st & 0x10) {
                     drain_data_residue();
                     return -4;
                 }
                 return -2; /* a status without data leaves nothing to read */
             }
+            xbus_data_dirty = 1;
             return read_err(r);
         }
     }
@@ -407,6 +498,7 @@ int xbus_read_block(uint32_t block, void *dst)
     if (wait_mask(POLL_STAT_VALID)) {
         xbus_sync = XBUS_SYNC_NEEDED;
         drain_data_residue();
+        xbus_data_dirty = 1;
         return -2;
     }
 
@@ -415,10 +507,12 @@ int xbus_read_block(uint32_t block, void *dst)
         int r = drain_status(0x10, reply, &len, &st);
         if (r != 0) {
             drain_data_residue();
+            xbus_data_dirty = 1;
             return read_err(r);
         }
         if (st & 0x10) {
             drain_data_residue();
+            xbus_data_dirty = 1;
             return -4;
         }
     }
