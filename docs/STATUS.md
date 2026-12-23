@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 8). ROM SHA-256:
-`0727673e997de17e15a6ed6f238146427fbc2880d743ddbff51f52c585b72108`
-(31,452 bytes used of 1 MiB).
+Date: 2026-12-23 (round 9). ROM SHA-256:
+`b174d5ec3d55475fc97fc98a1f28b00c2b2da09709fd83c365ad75c41c5b3bf4`
+(32,028 bytes used of 1 MiB).
 
 ## Verified
 
@@ -156,6 +156,19 @@ tooling, BiosDevKit profile, dipir evidence).
 | 5DO regression | the integrated ROM boots the disc OS (`handoff`) |
 | Real-game play | 300,000 frames (~15 min emulated) of GAME-A-DISC-01 with scripted A presses stayed in story sequences; no Disc 2 request was reached, so no swap/continuation evidence this round |
 | Independent review | separate reviewer session on `ee6ea8e`: 0 CRITICAL, 0 MAJOR, 2 MEDIUM, 5 MINOR, 0 MERGE_BLOCKER. The MEDIUMs (no production caller of `xbus_recover`, game titles in `docs/DIPIR.md`) and the MINORs (resync drain bound, idle-window assumption documented, doubled timeout, entry-vector reporting, historical hashes labelled) were fixed after the review; the fixed HEAD was not re-reviewed |
+
+## Round 9
+
+| Item | Result |
+| --- | --- |
+| CR8-01..04, CR8-07 (XBUS) | resync needs the independent idle window after the drain bound; reset re-establishes framing and preserves unit selection; recovery retries are budgeted and stop with a diagnostic; a timed-out read marks the data FIFO dirty and the next read discards it. New host tests: drain boundary, late byte, permanent failure, reset with in-flight reply, next read after timeout, simultaneous data+status |
+| CR8-06 (FIQ) | the old fixed cells `0x70`/`0x80..0x93` were not FIQ-nest-safe (non-atomic RMW, FIQ can preempt SVC dipir); diagnostics moved to per-mode slots in the resident blob. No disc OS use of the old cells was observed in two OS versions (4000 frames), which is not proof for all versions |
+| CR8-05 | `bios_inspect` now reports `unknown` (None) instead of address 0 when the entry is unknown, since 0 is a valid reset entry |
+| BiosDevKit (PR #53) | independent review found 2 High panics on malformed ROM/ELF input, one wrong RomTag base check, a vector-table false failure, an ISA scan underflow and a test gap; fixed at `c173950` and pushed |
+| license-analyzer-rs (Issue #5) | root fix: no Cargo manifest -> dependency analysis `NOT_APPLICABLE` with INFO `LIC025`, no `LIC020`/`LIC021` blockers; Rust behaviour unchanged; `cargo test --workspace` passes. Branch `mao2009/issue-5-non-rust-deps` (`1a43d65`), base is another branch, so no PR was opened |
+| Multi-disc | GAME-B reaches a genuine in-game `INSERT DISC 2` prompt at frame 58,850. A forced swap at the prompt (and just after the last read) did not make the game continue; a boot-time swap control proved the media change itself works. Continuation is therefore **not** achieved and the cause is not yet attributed |
+| 5DO regression | the merged ROM boots the disc OS (`handoff`) |
+| Independent review | not run on this round's final HEAD |
 
 ## Next steps
 

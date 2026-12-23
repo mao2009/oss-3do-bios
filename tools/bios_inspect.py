@@ -781,13 +781,15 @@ def load_input(path: str) -> dict:
     }
 
 
-def effective_entry(src: dict, vectors: list) -> int:
+def effective_entry(src: dict, vectors: list) -> int | None:
     if src["elf"]:
         return src["elf"]["header"]["entry"]
     # The reset vector is vector 0; later vectors are not entry points.
+    # None means "unknown": address 0 is a valid reset entry, so it cannot
+    # double as the unknown marker.
     if vectors and vectors[0].get("target") is not None:
         return vectors[0]["target"]
-    return 0
+    return None
 
 
 def build_report(path: str, map_path: str | None = None,
@@ -827,7 +829,8 @@ def build_report(path: str, map_path: str | None = None,
         },
         "sha256": sha256_hex(rom),
         "entry_point": entry,
-        "entry_source": "ELF header" if elf else "vector[0]",
+        "entry_source": ("ELF header" if elf else
+                         "vector[0]" if entry is not None else "unknown"),
         "elf": public_elf(elf) if elf else None,
         "rom": {
             "size": len(rom),
@@ -997,7 +1000,9 @@ def render_text(report: dict) -> str:
                f"{inp['file_size']} bytes)")
     out.append(f"file SHA-256:     {inp['file_sha256']}")
     out.append(f"ROM image SHA-256:{report['sha256']}")
-    out.append(f"entry point:      {hx(report['entry_point'])} "
+    entry = report["entry_point"]
+    out.append(f"entry point:      "
+               f"{hx(entry) if entry is not None else 'unknown'} "
                f"({report['entry_source']})")
 
     elf = report["elf"]
@@ -1389,8 +1394,8 @@ def build_report_from_sources(a: dict, b: dict) -> dict:
         "input": {k: a[k] for k in ("path", "kind", "file_size",
                                    "file_sha256")},
         "sha256": sha256_hex(a["rom"]),
-        "entry_point": 0,
-        "entry_source": "vector[0]",
+        "entry_point": None,
+        "entry_source": "unknown (diff mode)",
         "elf": None,
         "rom": {"size": len(a["rom"])},
         "memory_map": memory_map(),
