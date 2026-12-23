@@ -123,8 +123,8 @@ clean. The next sector read runs in strict mode: the mode-1 sector header
 anything is committed. A stream shifted by stale bytes fails that test even
 when its byte count and status happen to line up. If the proof fails, the
 read is refused and a bounded recovery budget ends in `FAILED`; once the
-budget is exhausted, no further bus access happens until an explicit device
-reset succeeds.
+budget is exhausted, no device reset or command is issued until an explicit
+device reset succeeds.
 
 `xbus_attach()` never forces `IDLE` and never clears that budget: a
 re-attach (for example after a disc change) goes through the same recovery
@@ -243,7 +243,9 @@ choice, not evidence of secure boot.
 * Runtime disc re-entry / warm reset is not implemented.
 * Old-misc resident replacement at `0xC000` is not implemented.
 * Splash artwork from the disc is not displayed (the OSS logo is used).
-* Warm reset returns to the cold path; a pending disc swap does not continue
+* A CLIO-DIPIR reset with a published continuation at `0x40` resumes that
+  continuation (see the media-access section); any other warm reset has no
+  continuation and takes the cold path.  A pending disc swap does not continue
   the running game.
 * Old-misc discs are not supported (the 0xC000 resident replacement is
   absent).

@@ -1481,6 +1481,38 @@ static void test_failed_resync_reset_keeps_data_unproven(void)
     CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 }
 
+/* Recovery must also clear a DIPIR latch and re-establish unit selection. */
+static void test_recovery_clears_dipir_and_reselects(void)
+{
+    fake_reset();
+    xb[REG_SEL_INDEX] = 3;
+    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = XBUS_DIPIR_CURRENT;
+    /* Leave an abandoned transfer so recovery takes the reset path. */
+    CHECK(xbus_read_block(0, (uint8_t[XBUS_SECTOR_SIZE]){ 0 }) == -2);
+    CHECK(xbus_recover() == 0);
+    CHECK(dipir_reset_calls == 1);
+    CHECK(xb[REG_SEL_INDEX] == 0);
+}
+
+/* A SCRUB_REQUIRED path with failed framing is not a successful attach. */
+static void test_attach_scrub_with_failed_framing(void)
+{
+    uint32_t i;
+
+    fake_reset();
+    xbus_state = XBUS_STATE_SCRUB_REQUIRED;
+    xbus_data_unproven = 1;
+    xbus_sync = XBUS_SYNC_NEEDED;
+    for (i = 0; i < 200; i++)
+        status_push(0x55);
+    /* The resync fails; recovery is bounded and clears the FIFO, but the
+     * data path stays unproven: attach reports the reset and the state, and
+     * commands remain refused until a strict read proves the path. */
+    CHECK(xbus_attach() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
+}
+
 static void test_attach_recovers_failed_framing(void)
 {
     volatile uint32_t reply[4];
@@ -1586,6 +1618,8 @@ int main(void)
     test_strict_rejects_other_sector();
     test_attach_does_not_bypass_recovery();
     test_attach_recovers_failed_framing();
+    test_recovery_clears_dipir_and_reselects();
+    test_attach_scrub_with_failed_framing();
     test_failed_resync_reset_keeps_data_unproven();
     test_shifted_stream_rejected();
 

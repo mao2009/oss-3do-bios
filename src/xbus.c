@@ -375,7 +375,9 @@ void xbus_cmd_read(uint32_t block, uint8_t sectors, XbusCommand *command)
     command->byte[1] = (uint8_t)minutes;
     command->byte[2] = (uint8_t)seconds;
     command->byte[3] = (uint8_t)frames;
-    command->byte[6] = sectors;
+    /* Zero is undefined in the protocol (some drives read it as 256), so it
+     * is never emitted.  The maximum is unverified; the driver asks for 1. */
+    command->byte[6] = sectors ? sectors : 1;
 }
 
 /*
@@ -491,7 +493,8 @@ static int xbus_recover_locked(void)
      * proof (it is the only operation that observes the data stream), so
      * recovery reports the state instead of pretending to have proven it:
      * the CD layer follows up with a read of a known block. */
-    if (xbus_state == XBUS_STATE_SCRUB_REQUIRED)
+    if (xbus_state == XBUS_STATE_SCRUB_REQUIRED &&
+        xbus_sync == XBUS_SYNC_OK)
         return 0;
 
     if (xbus_state == XBUS_STATE_IDLE && xbus_sync == XBUS_SYNC_OK)
@@ -1069,6 +1072,14 @@ int xbus_read_block(uint32_t block, void *dst)
     if (xbus_data_uncertain()) {
         if (xbus_recover_locked() != 0) {
             log_str("cd: data path recovery failed\n");
+            rc = -8;
+            goto out;
+        }
+        /* Recovery (and a media-access CLIO reset inside it) can leave the
+         * status FIFO marked for resynchronisation: consume that before any
+         * command byte is written. */
+        if (xbus_ready() != 0) {
+            log_str("cd: xbus not resynchronised after recovery\n");
             rc = -8;
             goto out;
         }

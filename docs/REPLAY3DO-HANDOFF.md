@@ -11,8 +11,8 @@ RePlay3DO and contains no RePlay3DO or 3DO proprietary code.
 | --- | --- |
 | Repository / PR | `mao2009/oss-3do-bios` PR #2 |
 | HEAD at handoff | PR #2 head (the commit that added this file) |
-| ROM SHA-256 | `556f2bdef99fd04b9119bf9bfe528c931e503e49d7f1d0ac9edf4deb2c1b3301` |
-| ELF SHA-256 | `f5316f102c22290a0aa961ab0c82ce25fb7ab866d4d695c1dc60f55dbf48c9f1` |
+| ROM SHA-256 | `e65f24160f8e234b96af93033afe7c77a7c0ca79627556374c01f175e90ec276` |
+| ELF SHA-256 | `d6436d77f447e8eca0e683007038961eb9add64a59d170f70bd3c17b4783de77` |
 | Build | `make` with ARM GCC 13.2.1 / binutils 2.42 (Ubuntu 24.04) |
 
 The ROM is reproducible with one toolchain, not across toolchains.  A newer

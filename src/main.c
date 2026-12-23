@@ -206,6 +206,13 @@ void boot_main(uint32_t dram_size)
         halt_stage("xbus attach");
     log_str("xbus attached\n");
 
+    /* The DIPIR handshake inside attach can perform a CLIO reset, which may
+     * clear CLIO configuration written before it.  Re-apply it rather than
+     * assume it survived. */
+    timer_init();
+    REG32(CLIO_ADBIO) = (adbio | ADBIO_OTHERROM) & ~ADBIO_ROM2SEL;
+    REG32(CLIO_TIM_SLACK) = 336;
+
     if (disc_wait_ready() != 0)
         halt_stage("disc not ready");
     if (disc_track_start(&first_block) != 0)

@@ -10,8 +10,10 @@
 /* Attach to MEI unit 0.  Acknowledges media access (clearing the DIPIR CURRENT
  * latch through the CLIO reset if it was set), resynchronises the status FIFO
  * with the common resync, and falls back to the bounded device reset.
- * Returns 0 on success.  It never forces the data path to IDLE or clears the
- * recovery budget. */
+ * Returns 0 when the interface is attached and status framing is usable; the
+ * data path may still be SCRUB_REQUIRED, in which case commands stay refused
+ * until a strict read proves it.  It never forces the data path to IDLE or
+ * clears the recovery budget. */
 int xbus_attach(void);
 
 /* A MEI command is exactly seven bytes.  Builders name each field so a byte
@@ -32,7 +34,8 @@ void xbus_cmd_disc_info(XbusCommand *command);
 void xbus_cmd_session_info(XbusCommand *command);
 void xbus_cmd_toc(uint8_t track, XbusCommand *command);
 /* READ: 10 <minute> <second> <frame> 00 00 <sectors>, binary MSF.
- * sectors must be 1..255; only one sector is currently read at a time. */
+ * The count is the last byte; 0 is undefined and is emitted as 1.  The
+ * maximum is unverified, so the driver only ever asks for one sector. */
 void xbus_cmd_read(uint32_t block, uint8_t sectors, XbusCommand *command);
 
 /* Send a structured command and collect the status reply. */
