@@ -114,6 +114,7 @@ void boot_main(uint32_t dram_size)
 {
     uint8_t label[DISC_LABEL_SIZE];
     uint32_t label_block = 0;
+    uint32_t table_block = 0;
     uint32_t first_block = 0;
     RomTag tags[64];
     uint32_t ntags = 0;
@@ -170,13 +171,14 @@ void boot_main(uint32_t dram_size)
         log_str("no volume label\n");
         halt();
     }
+    table_block = label_block + 1;
     mem_copy((void *)LABEL_COPY_ADDR, label, DISC_LABEL_SIZE);
     log_str("volume id: ");
     for (i = 40; i < 72 && label[i]; i++)
         log_char((char)label[i]);
     log_str("\n");
 
-    if (disc_read_romtags(label_block + 1, tags, 64, &ntags) != 0)
+    if (disc_read_romtags(table_block, tags, 64, &ntags) != 0)
         halt();
 
     for (i = 0; i < ntags; i++) {
@@ -209,9 +211,9 @@ void boot_main(uint32_t dram_size)
 
     mem_set(&set, 0, sizeof(set));
 
-    if (component_load(first_block, misc_tag, dram_size, &set, &misc_addr) != 0)
+    if (component_load(table_block, misc_tag, dram_size, disc_last_block(), &set, &misc_addr) != 0)
         halt();
-    if (component_load(first_block, os_tag, dram_size, &set, &kernel_addr) != 0)
+    if (component_load(table_block, os_tag, dram_size, disc_last_block(), &set, &kernel_addr) != 0)
         halt();
     loader_clear_gaps(&set, dram_size);
 

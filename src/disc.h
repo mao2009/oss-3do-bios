@@ -19,6 +19,9 @@ int disc_track_start(uint32_t *first_block);
 int disc_find_label(uint32_t first_block, uint8_t label[DISC_LABEL_SIZE],
                     uint32_t *label_block);
 
+/* Last addressable block from the disc information reply (0 if unknown). */
+uint32_t disc_last_block(void);
+
 /* Read the RomTag table that follows the volume label (label block + 1). */
 int disc_read_romtags(uint32_t table_block, RomTag *tags, uint32_t max_tags,
                       uint32_t *count);

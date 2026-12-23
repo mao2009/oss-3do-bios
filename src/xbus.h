@@ -15,27 +15,13 @@ int xbus_attach(void);
  * bits.  The reply is packed four bytes per word and reply_len bytes are
  * valid. */
 int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
-                 uint32_t *reply_len);
+                 uint32_t *reply_len, uint32_t *status);
 
 /* Byte i of a packed reply. */
 static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
                                       uint32_t i)
 {
     return (reply[i >> 2] >> (8 * (3 - (i & 3)))) & 0xFFu;
-}
-
-/* Last non-zero reply byte: the MEI drive status byte is the final
- * significant byte of a tagged reply, followed by zero padding. */
-static inline uint32_t xbus_reply_last_nonzero(
-    const volatile uint32_t reply[4], uint32_t len)
-{
-    uint32_t i;
-    for (i = len; i > 0; i--) {
-        uint32_t b = xbus_reply_byte(reply, i - 1);
-        if (b)
-            return b;
-    }
-    return 0;
 }
 
 /* Read one 2048-byte data sector at an absolute CD frame. */

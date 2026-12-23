@@ -9,6 +9,12 @@
  * no lead-in subtraction. */
 
 static uint8_t sector_buf[DISC_BLOCK_SIZE] __attribute__((aligned(4)));
+static uint32_t disc_end_block;
+
+uint32_t disc_last_block(void)
+{
+    return disc_end_block;
+}
 
 static void delay_50ms(void)
 {
@@ -23,10 +29,17 @@ static int drive_status(uint32_t *status)
     volatile uint32_t reply[4];
     uint32_t len = 0;
 
-    if (xbus_command(0x82000000u, 0, reply, &len) != 0 || len < 2)
+    if (xbus_command(0x82000000u, 0, reply, &len, status) != 0 || len < 2)
         return -1;
-    *status = xbus_reply_last_nonzero(reply, len);
     return 0;
+}
+
+/* Shared readiness predicate: closed door, disc present, spinning,
+ * no drive error and the ready bit set. */
+static int status_ready(uint32_t status)
+{
+    return !(status & 0x10) && (status & 0x80) && (status & 0x40) &&
+           (status & 0x20) && (status & 0x01);
 }
 
 int disc_wait_ready(void)
@@ -52,10 +65,10 @@ int disc_wait_ready(void)
                     volatile uint32_t srep[4];
                     uint32_t slen = 0;
                     log_str("cd: spin-up\n");
-                    if (xbus_command(0x02000000u, 0, srep, &slen) != 0) {
+                    uint32_t st = 0;
+                    if (xbus_command(0x02000000u, 0, srep, &slen, &st) != 0) {
                         log_str("cd: spin-up command failed\n");
                     } else {
-                        uint32_t st = xbus_reply_last_nonzero(srep, slen);
                         log_str("cd: spin-up status ");
                         log_hex(st);
                         log_str("\n");
@@ -67,8 +80,11 @@ int disc_wait_ready(void)
                     /* The drive becomes ready asynchronously: re-poll. */
                     if (drive_status(&status) != 0)
                         status = 0;
+                    log_str("cd: re-poll status ");
+                    log_hex(status);
+                    log_str("\n");
                 }
-                if (status & 0x01)
+                if (status_ready(status))
                     return 0;
                 log_str("cd: waiting for ready\n");
             }
@@ -85,7 +101,8 @@ int disc_track_start(uint32_t *first_block)
     uint32_t len = 0;
 
     /* Disc information. */
-    if (xbus_command(0x8B000000u, 0, reply, &len) != 0 || len < 7) {
+    uint32_t status = 0;
+    if (xbus_command(0x8B000000u, 0, reply, &len, &status) != 0 || len < 7) {
         log_str("cd: disc info failed\n");
         return -1;
     }
@@ -116,10 +133,11 @@ int disc_track_start(uint32_t *first_block)
             log_str("cd: invalid disc end MSF\n");
             return -1;
         }
+        disc_end_block = em * 4500u + es * 75u + ef;
     }
 
     /* Session information (multisession flag). */
-    if (xbus_command(0x8D000000u, 0, reply, &len) == 0 && len >= 2) {
+    if (xbus_command(0x8D000000u, 0, reply, &len, &status) == 0 && len >= 2) {
         uint32_t flags = xbus_reply_byte(reply, 1);
         log_str("cd session flags=");
         log_hex(flags);
@@ -131,7 +149,7 @@ int disc_track_start(uint32_t *first_block)
     }
 
     /* Track 1 TOC. */
-    if (xbus_command(0x8C000100u, 0, reply, &len) != 0 || len < 8) {
+    if (xbus_command(0x8C000100u, 0, reply, &len, &status) != 0 || len < 8) {
         log_str("cd: TOC failed\n");
         return -1;
     }
@@ -185,11 +203,16 @@ int disc_find_label(uint32_t first_block, uint8_t label[DISC_LABEL_SIZE],
 
     for (i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
         uint32_t phys = first_block + probes[i];
-        if (xbus_read_block(phys, sector_buf) != 0) {
-            log_str("cd: label read failed at ");
-            log_hex(phys);
-            log_str("\n");
-            continue;
+        {
+            int rr = xbus_read_block(phys, sector_buf);
+            if (rr != 0) {
+                log_str("cd: label read failed at ");
+                log_hex(phys);
+                log_str(" err ");
+                log_hex((uint32_t)-rr);
+                log_str("\n");
+                continue;
+            }
         }
         if (disc_label_valid(sector_buf)) {
             mem_copy(label, sector_buf, DISC_LABEL_SIZE);

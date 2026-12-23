@@ -7,7 +7,7 @@
 
 #define LOADER_MIN_DEST 0x00010000u
 #define COMPONENT_PRELUDE 8u
-#define MAX_RECORD 0x1000000u /* sanity cap before the dram bounds check */
+#define MAX_RECORDS LOADER_MAX_COMPONENTS
 
 static int overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen)
 {
@@ -16,36 +16,82 @@ static int overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen)
     return a < bend && b < aend;
 }
 
-int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
-                   LoadSet *set, uint32_t *first_dest)
+/* n + add without wrapping; returns 0 when it would overflow. */
+static int checked_add(uint32_t n, uint32_t add, uint32_t *out)
+{
+    if (n > 0xFFFFFFFFu - add)
+        return -1;
+    *out = n + add;
+    return 0;
+}
+
+/* Sector range [first, first+count) inside a disc with `last` as its final
+ * addressable block. */
+static int disc_range_ok(uint32_t first, uint32_t count, uint32_t last)
+{
+    uint32_t end;
+    if (last == 0)
+        return 1; /* unknown end: the per-read bound is the only check */
+    if (checked_add(first, count, &end) != 0)
+        return 0;
+    return first <= last && end - 1 <= last;
+}
+
+int component_load(uint32_t table_block, const RomTag *tag, uint32_t dram_size,
+                   uint32_t disc_last, LoadSet *set, uint32_t *first_dest)
 {
     uint32_t rounded, nblocks, i, off, declared;
+    uint32_t staging_cap;
+    uint32_t plan_dest[MAX_RECORDS], plan_len[MAX_RECORDS];
+    uint32_t plan_src[MAX_RECORDS], plan_count = 0;
 
     if (tag->size == 0) {
         log_str("load: zero size\n");
         return -1;
     }
-    if (tag->size > dram_size - STAGING_ADDR) {
+    if (dram_size <= STAGING_ADDR + LOADER_STACK_RESERVE) {
+        log_str("load: DRAM too small for staging\n");
+        return -1;
+    }
+    staging_cap = dram_size - LOADER_STACK_RESERVE - STAGING_ADDR;
+    if (tag->size > staging_cap) {
         log_str("load: size beyond staging\n");
         return -1;
     }
     rounded = (tag->size + DISC_BLOCK_SIZE - 1) & ~(DISC_BLOCK_SIZE - 1);
-    if (rounded > dram_size - STAGING_ADDR) {
+    if (rounded < tag->size || rounded > staging_cap) {
         log_str("load: rounded size beyond staging\n");
         return -1;
     }
     nblocks = rounded / DISC_BLOCK_SIZE;
 
-    for (i = 0; i < nblocks; i++) {
-        int r = xbus_read_block(first_block + 1 + tag->offset + i,
-                                (void *)(STAGING_ADDR + i * DISC_BLOCK_SIZE));
-        if (r != 0) {
-            log_str("load: sector read failed ");
-            log_hex(first_block + 1 + tag->offset + i);
-            log_str(" err ");
-            log_hex((uint32_t)-r);
-            log_str("\n");
+    /* The staging window must not overlap an already loaded component. */
+    for (i = 0; i < set->count; i++) {
+        if (overlaps(STAGING_ADDR, rounded, set->ranges[i].dest,
+                     set->ranges[i].size)) {
+            log_str("load: staging overlaps a loaded component\n");
             return -1;
+        }
+    }
+
+    {
+        uint32_t first;
+        if (checked_add(table_block, tag->offset, &first) != 0 ||
+            !disc_range_ok(first, nblocks, disc_last)) {
+            log_str("load: component outside the disc\n");
+            return -1;
+        }
+        for (i = 0; i < nblocks; i++) {
+            int r = xbus_read_block(first + i,
+                                    (void *)(STAGING_ADDR + i * DISC_BLOCK_SIZE));
+            if (r != 0) {
+                log_str("load: sector read failed ");
+                log_hex(first + i);
+                log_str(" err ");
+                log_hex((uint32_t)-r);
+                log_str("\n");
+                return -1;
+            }
         }
     }
 
@@ -62,8 +108,8 @@ int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
         return -1;
     }
 
+    /* Pass 1: validate every record and build the copy plan. */
     off = COMPONENT_PRELUDE;
-    *first_dest = 0;
     for (;;) {
         uint32_t dest, len;
 
@@ -76,16 +122,17 @@ int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
         if (dest == 0)
             break;
 
-        if (len < 128 || len > MAX_RECORD || (dest & 3) || (len & 3)) {
+        if (len < 128 || (dest & 3) || (len & 3)) {
             log_str("load: bad record header\n");
             return -1;
         }
-        if (dest < LOADER_MIN_DEST || dest + len < dest ||
-            dest + len > dram_size - LOADER_STACK_RESERVE) {
-            log_str("load: record outside DRAM\n");
+        if (dest < LOADER_MIN_DEST)
+            return -1;
+        if (dest + len < dest || dest + len > dram_size - LOADER_STACK_RESERVE) {
+            log_str("load: record outside usable DRAM\n");
             return -1;
         }
-        if (off + 8 + len > declared) {
+        if (off + 8 + len < off + 8 || off + 8 + len > declared) {
             log_str("load: record beyond component\n");
             return -1;
         }
@@ -99,30 +146,41 @@ int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
                 return -1;
             }
         }
-        if (set->count >= LOADER_MAX_COMPONENTS) {
+        for (i = 0; i < plan_count; i++) {
+            if (overlaps(dest, len, plan_dest[i], plan_len[i])) {
+                log_str("load: record overlaps another record\n");
+                return -1;
+            }
+        }
+        if (plan_count >= MAX_RECORDS) {
             log_str("load: too many components\n");
             return -1;
         }
-
-        mem_copy((void *)dest, (void *)(STAGING_ADDR + off + 8), len);
-        set->ranges[set->count].dest = dest;
-        set->ranges[set->count].size = len;
-        set->count++;
-        if (*first_dest == 0)
-            *first_dest = dest;
-
-        log_str("load: record dest=");
-        log_hex(dest);
-        log_str(" len=");
-        log_hex(len);
-        log_str("\n");
-
+        plan_dest[plan_count] = dest;
+        plan_len[plan_count] = len;
+        plan_src[plan_count] = off + 8;
+        plan_count++;
         off += 8 + len;
     }
 
-    if (*first_dest == 0) {
+    if (plan_count == 0) {
         log_str("load: empty record list\n");
         return -1;
+    }
+
+    /* Pass 2: apply the plan; nothing above can fail. */
+    *first_dest = plan_dest[0];
+    for (i = 0; i < plan_count; i++) {
+        mem_copy((void *)plan_dest[i], (void *)(STAGING_ADDR + plan_src[i]),
+                 plan_len[i]);
+        set->ranges[set->count].dest = plan_dest[i];
+        set->ranges[set->count].size = plan_len[i];
+        set->count++;
+        log_str("load: record dest=");
+        log_hex(plan_dest[i]);
+        log_str(" len=");
+        log_hex(plan_len[i]);
+        log_str("\n");
     }
     return 0;
 }
@@ -183,7 +241,18 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
         log_str("kernel: no AIF header\n");
         return -1;
     }
-    /* 3DO header follows the 128-byte AIF header: version, revision, name. */
+    /* AIF image sizes must not overflow the usable DRAM. */
+    {
+        uint32_t ro = be32(h + 0x14);
+        uint32_t rw = be32(h + 0x18);
+        uint32_t end;
+        if (checked_add(kernel, ro, &end) != 0 ||
+            checked_add(end, rw, &end) != 0 ||
+            end > dram_size - LOADER_STACK_RESERVE) {
+            log_str("kernel: image size outside DRAM\n");
+            return -1;
+        }
+    }
     if (kernel + 0x80u + 0x40u > dram_size) {
         log_str("kernel: truncated 3DO header\n");
         return -1;

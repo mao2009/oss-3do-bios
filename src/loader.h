@@ -22,8 +22,8 @@ typedef struct {
 
 /* Read one component, validate its executable list and copy every record to
  * its mastered destination.  first_dest receives the first record address. */
-int component_load(uint32_t first_block, const RomTag *tag, uint32_t dram_size,
-                   LoadSet *set, uint32_t *first_dest);
+int component_load(uint32_t table_block, const RomTag *tag, uint32_t dram_size,
+                   uint32_t disc_last, LoadSet *set, uint32_t *first_dest);
 
 /* Zero the gaps between loaded components in ascending address order,
  * without touching the reserved stack area at the top of DRAM. */

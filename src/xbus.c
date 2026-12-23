@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "xbus.h"
+#include "mei_reply.h"
 #include "hw.h"
 #include "log.h"
 
@@ -12,23 +13,11 @@
  * target takes one byte (the low byte) per CPU write to 0x580.  8-bit
  * command writes are not accepted by all of them.
  *
- * Status and data are read with 32-bit loads.  On the reference hardware a
- * 32-bit load takes four FIFO bytes (big endian); some cores advance the FIFO
- * by one byte per access instead.  For data this is detected from the FIFO
- * fill level (never from the data values): after 512 word reads, remaining
- * data means each access consumed one byte.
+ * Status and data are read with 32-bit loads; each access takes one FIFO
+ * byte on every verified CPU model (see xbus_read_block).  Status framing is
+ * handled separately by mei_reply.c, which knows the protocol length of each
+ * reply and its status position.
  */
-
-/* Short bounded wait used to distinguish an empty FIFO from a slow one. */
-static int wait_mask_short(uint32_t mask)
-{
-    uint32_t t = 200000u;
-    while (t--) {
-        if (REG32(XBUS_POLL) & mask)
-            return 0;
-    }
-    return -1;
-}
 
 static int wait_mask(uint32_t mask)
 {
@@ -40,79 +29,73 @@ static int wait_mask(uint32_t mask)
     return -1;
 }
 
-/* Expected MEI reply length per opcode (opcode + payload + drive status).
- * Zero means "unknown", in which case the reply is drained until the FIFO
- * stays empty. */
-static uint32_t reply_length(uint32_t op)
-{
-    switch (op) {
-    case 0x02: return 2;
-    case 0x10: return 2;
-    case 0x82: return 10;
-    case 0x8B: return 8;
-    case 0x8C: return 10;
-    case 0x8D: return 8;
-    default: return 0;
-    }
-}
-
-/* Collect a status reply into a canonical 16-byte big-endian buffer.
+/*
+ * Collect a status reply into a canonical 16-byte big-endian buffer.
  *
- * Returns the number of valid reply bytes when the expected length was
- * reached (or when no length is known), or -1 for an incomplete reply.
- * After the expected length is reached the FIFO is still drained until it
- * stays empty, so a longer-than-expected reply leaves no residue. */
-static int drain_status(uint32_t expected, uint32_t reply[4],
-                        uint32_t *reply_len)
+ * Returns 0 on success, -1 for an empty reply, -2 for a short reply,
+ * -3 when the FIFO produced more than the canonical buffer and -4 for a
+ * malformed reply (opcode mismatch).  The drive status byte is written to
+ * status when requested; a status of zero is valid.
+ */
+static int drain_status(uint32_t opcode, uint32_t reply[4],
+                        uint32_t *reply_len, uint32_t *status)
 {
     uint32_t raw[16];
-    uint32_t count = 0, need = 0, valid, max_raw = 16;
-    uint32_t packed = 0, decided = 0, idle = 0, i;
+    uint32_t count = 0, i, len;
+    uint32_t packed;
+    uint32_t expected = 0;
+    MeiReplySpec spec;
+    int known = mei_reply_spec(opcode, &spec) == 0;
+    int overflow = 0;
+    uint8_t bytes[16];
 
-    while (count < max_raw) {
-        if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
-            raw[count++] = REG32(XBUS_CMDSTAT);
-            idle = 0;
-            if (!decided) {
-                packed = raw[0] > 0xFFu;
-                decided = 1;
-                /* Four reply bytes per access: at most four words fit in
-                 * the 16-byte canonical buffer. */
-                max_raw = packed ? 4u : 16u;
-                if (expected)
-                    need = packed ? (expected + 3u) / 4u : expected;
-            }
-        } else if (!count || (need && count < need)) {
-            if (++idle > 100000u)
-                break;
-        } else if (++idle > 2000u) {
-            break;
-        }
+    if (known)
+        expected = spec.length;
+
+    while (count < 16 && (REG32(XBUS_POLL) & POLL_STAT_VALID))
+        raw[count++] = REG32(XBUS_CMDSTAT);
+
+    if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
+        overflow = 1;
+        /* Bounded residue drain so the next command starts clean. */
+        for (i = 0; i < 16 && (REG32(XBUS_POLL) & POLL_STAT_VALID); i++)
+            (void)REG32(XBUS_CMDSTAT);
+    }
+
+    /* Data-independent model selection: with four bytes per access a reply
+     * of `expected` bytes needs fewer accesses than bytes. */
+    packed = known && expected && count < expected && count * 4 >= expected;
+
+    if (packed) {
+        len = count * 4;
+        if (len > 16)
+            len = 16;
+        for (i = 0; i < len; i++)
+            bytes[i] = (uint8_t)(raw[i >> 2] >> (8 * (3 - (i & 3))));
+    } else {
+        len = count;
+        if (len > 16)
+            len = 16;
+        for (i = 0; i < len; i++)
+            bytes[i] = (uint8_t)(raw[i] & 0xFFu);
     }
 
     reply[0] = reply[1] = reply[2] = reply[3] = 0;
-    if (count == 0) {
-        *reply_len = 0;
-        return expected ? -1 : 0;
-    }
-    if (packed) {
-        for (i = 0; i < count && i < 4; i++)
-            reply[i] = raw[i];
-        *reply_len = count * 4;
-    } else {
-        for (i = 0; i < count; i++)
-            reply[i >> 2] |= (raw[i] & 0xFFu) << (8 * (3 - (i & 3)));
-        *reply_len = count;
-    }
-    valid = *reply_len;
-    if (valid > 16) {
-        /* Cannot happen with max_raw, but never report more than stored. */
-        *reply_len = 16;
-        valid = 16;
-    }
-    if (expected && valid < expected)
+    for (i = 0; i < len; i++)
+        reply[i >> 2] |= (uint32_t)bytes[i] << (8 * (3 - (i & 3)));
+    *reply_len = len;
+    if (status)
+        *status = 0;
+
+    if (overflow)
+        return -3;
+    if (len == 0)
         return -1;
-    return (int)valid;
+    if (known && len < expected)
+        return -2;
+    if (status && mei_reply_parse(opcode, bytes, len, status) != 0)
+        return -4;
+    return 0;
 }
 
 int xbus_attach(void)
@@ -155,10 +138,12 @@ void xbus_reset(void)
 }
 
 int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
-                 uint32_t *reply_len)
+                 uint32_t *reply_len, uint32_t *status)
 {
     uint32_t i;
     uint32_t local[4];
+    uint32_t len = 0;
+    int r;
 
     for (i = 0; i < 4; i++)
         REG32(XBUS_CMDSTAT) = (uint8_t)(w0 >> (24 - 8 * i));
@@ -168,17 +153,15 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
     if (wait_mask(POLL_STAT_VALID))
         return -1;
 
-    {
-        int r = drain_status(reply_length(w0 >> 24), local, reply_len);
-        for (i = 0; i < 4; i++)
-            reply[i] = local[i];
-        return r < 0 ? -2 : 0;
-    }
+    r = drain_status(w0 >> 24, local, &len, status);
+    for (i = 0; i < 4; i++)
+        reply[i] = local[i];
+    *reply_len = len;
+    return r;
 }
 
 int xbus_read_block(uint32_t block, void *dst)
 {
-    uint32_t *words = (uint32_t *)dst;
     uint8_t *bytes = (uint8_t *)dst;
     uint32_t w0, w1, i;
 
@@ -209,35 +192,34 @@ int xbus_read_block(uint32_t block, void *dst)
                 break;
         }
         if (!have_data) {
-            uint32_t reply[4], len;
-            drain_status(reply_length(w0 >> 24), reply, &len);
+            uint32_t reply[4], len, st;
+            (void)drain_status(0x10, reply, &len, &st);
             return -3;
         }
     }
 
     /* The drive announces the whole sector; drain it without re-polling.
-     * Read 512 words.  If the FIFO still holds data, each 32-bit access
-     * consumed a single byte, so compact the 512 bytes already read and
-     * drain the rest one byte per access.  This never inspects the data
-     * values. */
-    for (i = 0; i < XBUS_SECTOR_SIZE / 4; i++)
-        words[i] = REG32(XBUS_DATA);
-    if (wait_mask_short(POLL_DATA_VALID) == 0) {
-        for (i = 0; i < XBUS_SECTOR_SIZE / 4; i++)
-            bytes[i] = (uint8_t)(words[i] & 0xFFu);
-        for (i = XBUS_SECTOR_SIZE / 4; i < XBUS_SECTOR_SIZE; i++)
-            bytes[i] = (uint8_t)(REG32(XBUS_DATA) & 0xFFu);
-    }
+     *
+     * CPU reads of the data FIFO advance it by exactly one byte per access,
+     * independent of the CPU access width.  This is the documented reference
+     * behaviour (opera_clio_peek -> opera_xbus_fifo_get_data for every CPU
+     * read, including 32-bit reads) and was verified on 5DO and RePlay3DO.
+     * The XBUS DMA path is different and is not used here.
+     *
+     * No data value is ever inspected to decide the transfer model.
+     */
+    for (i = 0; i < XBUS_SECTOR_SIZE; i++)
+        bytes[i] = (uint8_t)(REG32(XBUS_DATA) & 0xFFu);
 
     if (wait_mask(POLL_STAT_VALID))
         return -2;
 
     {
-        uint32_t reply[4], len;
-        int r = drain_status(reply_length(w0 >> 24), reply, &len);
-        if (r < 0)
+        uint32_t reply[4], len, st;
+        int r = drain_status(0x10, reply, &len, &st);
+        if (r != 0)
             return -5;
-        if (len >= 2 && (xbus_reply_last_nonzero(reply, len) & 0x10))
+        if (st & 0x10)
             return -4;
     }
 

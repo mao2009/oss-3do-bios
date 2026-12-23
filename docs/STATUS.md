@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 4). ROM SHA-256:
-`22a16ce73206568b008cdfdd826147fdd6c6f9f9189d9cfada27b5724b1cd7dc`
-(27,612 bytes used of 1 MiB, reproducible build).
+Date: 2026-12-23 (round 5). ROM SHA-256:
+`f96365cd746bed64512c5368e88a0e77dc977c1d8931a9c78ec077ae8e43bfe3`
+(28,444 bytes used of 1 MiB, reproducible build).
 
 ## Verified
 
@@ -80,6 +80,26 @@ after eventbroker: the CPU ends at the IRQ vector with millions of unmapped read
 so the remaining defect is in the interrupt/device path, not the CD data path.
 Disc swap continuation and save/load remain unverified (dipir runtime re-entry is
 not implemented).
+
+## Round 5
+
+| Item | Result |
+| --- | --- |
+| R-21 staging bounds | staging capacity excludes the stack reserve; checked add/round; staging-vs-loaded overlap; two-pass load plan |
+| R-22 reply length | over-response detected, bounded residue drain, explicit errors |
+| R-23 FIFO model | data-value detection removed; one byte per CPU access is the verified model (reference source, 5DO, RePlay3DO); DMA path noted as different |
+| R-24 address overflow | disc end recorded from 0x8B, component sector ranges checked with wrapping-safe adds |
+| R-25 ready state | one shared readiness predicate for the first poll and the re-poll |
+| R-26 kernel format | AIF SWI word, 3DO version/name, RO/RW size overflow against usable DRAM |
+| R-27 RomTag base | track start, label block and table block are separate; component reads use the table block |
+| R-28 status extraction | formal reply framing in `mei_reply.c` with host tests; status byte by protocol position, zero status valid |
+| R-29 partial update | all records are validated into a plan before any destination is written |
+| Regression | 5DO disc OS + GAME-A-DISC-01 still boot (movie pause screen reached) |
+| ASan/UBSan/fuzz | pass |
+
+RePlay3DO: the disc OS reaches eventbroker. The first unmapped access is a wild
+pointer dereference at PC `0x1cd3c` (reads `0xea0000b0`); the run then ends at the
+IRQ vector. This is a corrupted OS data structure, not a CD data path failure.
 
 ## Next steps
 
