@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 9). ROM SHA-256:
-`b174d5ec3d55475fc97fc98a1f28b00c2b2da09709fd83c365ad75c41c5b3bf4`
-(32,028 bytes used of 1 MiB).
+Date: 2026-12-23 (round 10). ROM SHA-256:
+`4d4bb87c429ce1a348db375eb0b1cc8f493109bb7fa131cdee448a455eb508a7`
+(32,344 bytes used of 1 MiB).
 
 ## Verified
 
@@ -169,6 +169,19 @@ tooling, BiosDevKit profile, dipir evidence).
 | Multi-disc | GAME-B reaches a genuine in-game `INSERT DISC 2` prompt at frame 58,850. A forced swap at the prompt (and just after the last read) did not make the game continue; a boot-time swap control proved the media change itself works. Continuation is therefore **not** achieved and the cause is not yet attributed |
 | 5DO regression | the merged ROM boots the disc OS (`handoff`) |
 | Independent review | not run on this round's final HEAD |
+
+## Round 10
+
+| Item | Result |
+| --- | --- |
+| CR9-01 late data | a read completes only when its status reply is consumed; a timeout leaves an explicit cancel state and the next read resets the FIFO and requires a quiet window, otherwise it refuses (-8). Regression tests for late data before/after cancellation |
+| CR9-03 re-entrancy | assumptions documented; a busy guard rejects same-mode re-entry; IRQ/FIQ callers remain unsupported |
+| CR9-04 reset | `xbus_reset()` returns a result derived from `xbus_resync()`, checks status framing and data quiet separately, and preserves `XBUS_SEL` (tested) |
+| CR9-02 dipir | not implemented; no ABI claimed. A reset-based disc-continuation path is preferred per O-18 |
+| CR9-05 media change | investigated: opera-libretro PR #21 detects a different disc path, resets at the next frame boundary and saves/restores NVRAM |
+| Multi-disc | the Disc 2 prompt is game-requested (frame ~58,850). A hot swap without reset makes the game show "WRONG DISH"; in-session console reset is not available in the 5DO CLI. NVRAM is preserved by the emulator across runs |
+| BiosDevKit (PR #53) | verified all prior fixes with revert-based regression checks, added the missing ISA-clamp test and a 12,000-case panic hunt; 89 tests pass, fmt/clippy clean; the real ROM/ELF give PASS (28 pass, 0 fail, 1 warn) |
+| Quality gates | clean build, ISA, ROM structure, host tests, ASan/UBSan, fuzz and privacy pass; 5DO reaches handoff |
 
 ## Next steps
 
