@@ -12,12 +12,16 @@ over low memory. The reset word jumps to the permanent ROM mapping at
 
 1. enters SVC mode with IRQ/FIQ masked,
 2. writes zero to DRAM scratch `0x3C`, which releases the ROM overlay,
-3. decodes DRAM size from MADAM `MSYS` (`0x03300004`):
+3. checks the one-shot DIPIR warm-resume contract (sentinel `0x34`, CSTAT
+   `0x40`, continuation at `0x40` inside the ROM mapping, SVC context). A
+   match returns to the interrupted context instead of continuing the cold
+   path; see section 3,
+4. decodes DRAM size from MADAM `MSYS` (`0x03300004`):
    `((1 << ((v >> 4) & 6)) >> 2) + ((1 << ((v >> 2) & 6)) >> 2)` MiB,
-4. clears DRAM `[0, 0x10000)`,
-5. installs banked stacks (FIQ/IRQ/ABT/UND below the top, SVC at the top),
-6. copies the resident dipir blob to `0x200`,
-7. publishes the boot cells.
+5. clears DRAM `[0, 0x10000)`,
+6. installs banked stacks (FIQ/IRQ/ABT/UND below the top, SVC at the top),
+7. copies the resident dipir blob to `0x200`,
+8. publishes the boot cells.
 
 | Address | Meaning |
 | --- | --- |
@@ -58,6 +62,10 @@ and sector data from `0x5C0`.
 
 The ROM commands the drive with `0x82` (status), `0x02` (spin up), `0x8B`
 (disc info), `0x8D` (session info), `0x8C` (TOC) and `0x10` (read block).
+For READ, bytes 1..3 are the start MSF and bytes 4..6 are a 24-bit
+big-endian sector count: one sector is `00 00 01`, not `01 00 00`.  The
+`XbusCommand` builders in `xbus.h` name each field so a byte position cannot
+drift silently.
 
 Command bytes are written as 32-bit stores (one byte per store).  Status and
 data FIFO reads are 32-bit loads, and each access consumes exactly one FIFO
@@ -129,6 +137,39 @@ device reset succeeds.
 `xbus_attach()` never forces `IDLE` and never clears that budget: a
 re-attach (for example after a disc change) goes through the same recovery
 path as any other fault.
+
+### DIPIR media access and warm resume
+
+A media access is latched by CLIO when the XBUS poll register is written,
+*before* the write-one-to-clear update of the media-access bit.  The latched
+`DIPIR CURRENT` bit (DIPIR1/2 at CLIO `0x410`/`0x414`) makes CLIO block FIFO
+command/data accesses to that unit; poll accesses stay allowed.  The
+acknowledgement in `xbus_media_ack_locked()` can therefore leave CURRENT set,
+and a following FIFO write would take a data abort.
+
+The ROM handles this with the documented CLIO DIPIR reset: it writes
+`0x30` (soft reset + clear DIPIR) to CSTAT, then re-selects the unit and
+re-acknowledges media access because the reset also resets the XBUS
+interface.  The reset converts each CURRENT latch to its before-reset form
+and asserts the ARM reset input while preserving the interrupted
+`CPSR`/`PC` in `SPSR_svc`/`R14_svc` and leaving DRAM intact.
+`xbus_dipir_reset()` publishes its continuation at boot cell `0x40`; the
+reset vector resumes there only when all of the following hold:
+
+* `[0x34] == 0xB00710AD` (published by the cold path),
+* CSTAT has the DIPIR-reset bit `0x40`,
+* `[0x40]` is inside `0x03000000..0x0301F000` (the boot ROM mapping),
+* `SPSR_svc` describes a supervisor-mode context.
+
+The cell is cleared before the jump, so the resume information is one-shot.
+The continuation uses only r0-r3, clears the CSTAT reason bit, and restores
+the interrupted CPSR with `movs pc, r0`.  DRAM, SP and r4-r11 survive the
+soft reset.  If a machine does not model the reset input, the write falls
+through and the helper returns normally.
+
+This runs for every media-access acknowledgement (attach and recovery).
+Runtime disc re-entry and the general warm-reset contract remain separate
+gaps.
 
 ## 4. Disc discovery and OS selection
 
@@ -240,7 +281,10 @@ choice, not evidence of secure boot.
 
 * The disc OS starts but crashes during early folio startup on 5DO; see
   `STATUS.md`.
-* Runtime disc re-entry / warm reset is not implemented.
+* Runtime disc re-entry is not implemented.
+* General warm reset is not implemented.  The DIPIR media-access resume is
+  implemented for XBUS media-access acknowledgements; a pending disc swap
+  still does not continue the running game.
 * Old-misc resident replacement at `0xC000` is not implemented.
 * Splash artwork from the disc is not displayed (the OSS logo is used).
 * A CLIO-DIPIR reset with a published continuation at `0x40` resumes that

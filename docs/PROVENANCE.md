@@ -13,7 +13,10 @@ where a file header says otherwise:
 * `tools/inspect_disc.py` is this project's own tool.
 
 No code was copied from a proprietary BIOS, from Portfolio, or from
-opera-boot, Opera or FreeDO.
+opera-boot, Opera or FreeDO.  The DIPIR media-access/warm-resume contract was
+derived from black-box observation and independently written; the Opera Boot
+disassembly was consulted only to confirm the externally visible protocol
+(cell and register use), not as a source of instruction sequences.
 
 ## Facts and specifications
 
