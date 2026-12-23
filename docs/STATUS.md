@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 7). ROM SHA-256:
-`f6e3a7f3ba1dbd42d20995e1ab76860d64667359a721071b0a9d24429619fc86`
-(30,560 bytes used of 1 MiB).
+Date: 2026-12-23 (round 8). ROM SHA-256:
+`9a771fe796725fd4cf9a4ba4e2b9ddeaf048a39d9108ff1b5f68cf7eb71cc6dc`
+(31,540 bytes used of 1 MiB).
 
 ## Verified
 
@@ -137,6 +137,25 @@ documented for the CLI).
 | R-42, R-47 | not addressed this round |
 | dipir ABI | the OS kernel was dumped from 5DO and disassembled. Its only dipir table accessor (kernel `0x1bfcc`) validates indices 3..6 and returns `table[index]`; the kernel calls index 5 (SectorECC) and index 10 (Disc OS version). Index 0 (runtime entry) was not called during 120,000 frames of play or after a media swap, so its argument contract is still unknown. `rom_dipir_entry` remains unimplemented |
 | 5DO regression | the final ROM boots the disc OS (handoff reached, no XBUS refusal) |
+
+## Round 8
+
+Five parallel subagent worktrees were integrated (XBUS, loader/disc, analysis
+tooling, BiosDevKit profile, dipir evidence).
+
+| Item | Result |
+| --- | --- |
+| XBUS host tests (Lane A/B) | new `tests/host/test_xbus.c` with an mmap'd fake MMIO page: normal/empty/short/delayed/over replies, bad opcode, residue, drain limit, resync success/failure, refusal before recovery, invalid MSF with no MMIO access. `make test`, `make test-sanitize` pass |
+| CR7-01/02/03/04/07 | refused commands and sector reads in the failed state, enum state, no "empty FIFO = resynced", attach cannot succeed with residue, drain results not discarded, MSF checked before any MMIO access |
+| CR7-05 | one pure `disc_range_valid()` shared by disc.c and loader.c with boundary tests |
+| CR7-06 | AIF entry words: NV-condition branches rejected; NOP, zero and normal branches accepted |
+| Loader re-review | LoadSet bounds, wrapped ranges, pairwise overlaps and staging/stack limits checked; regression tests |
+| Analysis support (Lane J) | `tools/bios_inspect.py` (ELF32/ROM parser, RomTag, dipir, vectors, memory map, JSON, `--diff`, `--selftest`) and `docs/ANALYSIS.md` |
+| dipir evidence (Lane E) | `docs/DIPIR.md`: table layout and accessor semantics from a RAM dump; index 0 has no observed caller, so no ABI is claimed and `rom_dipir_entry` stays a stub |
+| BiosDevKit (Lane H) | 3DO platform profile implemented on a separate branch (see PR); 26 new tests, existing tests pass, validated against this ROM and ELF |
+| 5DO regression | the integrated ROM boots the disc OS (`handoff`) |
+| Real-game play | 300,000 frames (~15 min emulated) of GAME-A-DISC-01 with scripted A presses stayed in story sequences; no Disc 2 request was reached, so no swap/continuation evidence this round |
+| Independent review | pending at the time of writing |
 
 ## Next steps
 
