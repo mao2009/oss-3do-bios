@@ -1,0 +1,568 @@
+/* SPDX-License-Identifier: MIT */
+/* Host tests for the XBUS/MEI transport.
+ *
+ * The driver talks to memory-mapped registers, so this test maps a fake MMIO
+ * page at the real XBUS_BASE (the same MAP_FIXED trick as test_loader.c) and
+ * replaces the two MMIO accessors with a model of the status/data FIFOs and
+ * the POLL flags.  src/xbus.c is included directly so the accessor macros can
+ * be overridden without changing the firmware build.
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#include "hw.h"
+#include "xbus.h"
+#include "log.h"
+#include "mei_reply.h"
+
+#define PAGE_BASE (XBUS_BASE & ~0xFFFu)
+#define PAGE_LEN  0x2000u
+
+#define REG_POLL_INDEX    ((XBUS_POLL - PAGE_BASE) / 4)
+#define REG_SETEXP_INDEX  ((XBUS_SETEXPCTL - PAGE_BASE) / 4)
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            fprintf(stderr, "xbus test FAILED at %s:%d: %s\n", __FILE__,     \
+                    __LINE__, #cond);                                        \
+            exit(1);                                                         \
+        }                                                                    \
+    } while (0)
+
+/* ---- fake XBUS MMIO model -------------------------------------------- */
+
+static volatile uint32_t *xb;
+
+#define SQ_CAP 1024u
+#define DQ_CAP 8192u
+static uint8_t status_fifo[SQ_CAP];
+static uint32_t status_head, status_tail;
+static uint8_t data_fifo[DQ_CAP];
+static uint32_t data_head, data_tail;
+static int data_announced; /* POLL_DATA_VALID has been asserted */
+static int data_held;      /* level-held after consumption on 5DO */
+static uint32_t media_bits; /* POLL_MEDIA / POLL_MEDIA_ACCESS */
+static uint8_t cmd_bytes[256];
+static uint32_t cmd_len;
+static uint8_t delayed[64];
+static uint32_t delayed_len, delayed_after;
+static int delayed_active;
+/* Reply delivered when the next complete (7-byte) command has been written. */
+static uint8_t pending_reply[16];
+static uint32_t pending_len;
+static int pending_active;
+static uint32_t mmio_reads, mmio_writes;
+
+static uint32_t status_count(void) { return status_tail - status_head; }
+static uint32_t data_count(void) { return data_tail - data_head; }
+
+static void update_poll(void)
+{
+    uint32_t v = media_bits;
+
+    if (status_count())
+        v |= POLL_STAT_VALID;
+    if (data_count() || data_held)
+        v |= POLL_DATA_VALID;
+    xb[REG_POLL_INDEX] = v;
+}
+
+static void status_push(uint8_t b)
+{
+    CHECK(status_tail < SQ_CAP);
+    status_fifo[status_tail++] = b;
+    update_poll();
+}
+
+static void status_reply(const uint8_t *p, uint32_t n)
+{
+    uint32_t i;
+
+    for (i = 0; i < n; i++)
+        status_push(p[i]);
+}
+
+/* Deliver the rest of a reply only after `polls` reads of POLL, modelling a
+ * drive that is still producing it while the FIFO is momentarily empty. */
+static void delay_reply(const uint8_t *p, uint32_t n, uint32_t polls)
+{
+    CHECK(n <= sizeof(delayed));
+    memcpy(delayed, p, n);
+    delayed_len = n;
+    delayed_after = polls;
+    delayed_active = 1;
+}
+
+static void data_reply(uint32_t n, uint8_t seed)
+{
+    uint32_t i;
+
+    CHECK(data_tail + n <= DQ_CAP);
+    for (i = 0; i < n; i++)
+        data_fifo[data_tail++] = (uint8_t)(seed + i);
+    data_announced = 1;
+    update_poll();
+}
+
+/* Queue a reply that the fake drive produces once the next command has been
+ * written, so a preceding resync cannot drain it as stale residue. */
+static void reply_on_command(const uint8_t *p, uint32_t n)
+{
+    CHECK(n <= sizeof(pending_reply));
+    memcpy(pending_reply, p, n);
+    pending_len = n;
+    pending_active = 1;
+}
+
+static void maybe_release_delayed(void)
+{
+    uint32_t i;
+
+    if (!delayed_active)
+        return;
+    if (delayed_after) {
+        delayed_after--;
+        return;
+    }
+    for (i = 0; i < delayed_len; i++)
+        status_push(delayed[i]);
+    delayed_active = 0;
+}
+
+static uint32_t fake_read(uintptr_t addr)
+{
+    uint32_t off = (uint32_t)(addr - XBUS_BASE);
+    uint32_t v;
+
+    mmio_reads++;
+    switch (off) {
+    case 0x140: /* POLL */
+        maybe_release_delayed();
+        return xb[(addr - PAGE_BASE) / 4];
+    case 0x180: /* CMDSTAT: one status byte per CPU read */
+        v = 0xEEu;
+        if (status_count())
+            v = status_fifo[status_head++];
+        update_poll();
+        return v;
+    case 0x1C0: /* DATA: one data byte per CPU read */
+        v = 0xEEu;
+        if (data_count()) {
+            v = data_fifo[data_head++];
+            if (!data_count() && data_announced)
+                data_held = 1;
+        }
+        update_poll();
+        return v;
+    default:
+        return xb[(addr - PAGE_BASE) / 4];
+    }
+}
+
+static void fake_write(uintptr_t addr, uint32_t v)
+{
+    uint32_t off = (uint32_t)(addr - XBUS_BASE);
+
+    mmio_writes++;
+    switch (off) {
+    case 0x140: /* POLL: write one to acknowledge media access */
+        if (v & POLL_MEDIA_ACCESS)
+            media_bits &= ~(POLL_MEDIA | POLL_MEDIA_ACCESS);
+        if (v & POLL_RESET) {
+            status_head = status_tail = 0;
+            data_head = data_tail = 0;
+            data_announced = data_held = 0;
+            delayed_active = 0;
+        }
+        update_poll();
+        break;
+    case 0x180: /* command FIFO */
+        CHECK(cmd_len < (uint32_t)sizeof(cmd_bytes));
+        cmd_bytes[cmd_len++] = (uint8_t)v;
+        data_held = 0; /* a new command starts a new data phase */
+        if (pending_active && cmd_len % 7 == 0) {
+            status_reply(pending_reply, pending_len);
+            pending_active = 0;
+        }
+        update_poll();
+        break;
+    default:
+        xb[(addr - PAGE_BASE) / 4] = v;
+        break;
+    }
+}
+
+#define XBUS_READ32(a) fake_read((uintptr_t)(a))
+#define XBUS_WRITE32(a, v) fake_write((uintptr_t)(a), (v))
+#include "../../src/xbus.c"
+
+/* ---- firmware-side stubs --------------------------------------------- */
+
+void log_str(const char *s) { (void)s; }
+void log_hex(uint32_t v) { (void)v; }
+void log_char(char c) { (void)c; }
+void log_dec(uint32_t v) { (void)v; }
+void log_reset(void) {}
+void log_kv(const char *k, uint32_t v) { (void)k; (void)v; }
+void log_kvhex(const char *k, uint32_t v) { (void)k; (void)v; }
+
+uint32_t udivmod32(uint32_t n, uint32_t d, uint32_t *rem)
+{
+    if (d == 0) {
+        if (rem)
+            *rem = 0;
+        return 0;
+    }
+    if (rem)
+        *rem = n % d;
+    return n / d;
+}
+
+/* ---- test helpers ---------------------------------------------------- */
+
+static void fake_reset(void)
+{
+    status_head = status_tail = 0;
+    data_head = data_tail = 0;
+    data_announced = data_held = 0;
+    media_bits = 0;
+    cmd_len = 0;
+    delayed_active = 0;
+    delayed_len = delayed_after = 0;
+    pending_active = 0;
+    pending_len = 0;
+    mmio_reads = mmio_writes = 0;
+
+    memset((void *)(uintptr_t)PAGE_BASE, 0, PAGE_LEN);
+    xb[REG_SETEXP_INDEX] = EXPCTL_CPUHASXBUS;
+    xbus_sync = XBUS_SYNC_OK;
+    update_poll();
+}
+
+static uint32_t poll_word(void)
+{
+    return xb[REG_POLL_INDEX];
+}
+
+/* ---- tests ----------------------------------------------------------- */
+
+static void test_normal_reply(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0xDEAD;
+    const uint8_t rep[2] = { 0x02, 0x00 };
+
+    fake_reset();
+    status_reply(rep, 2);
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == 0);
+    CHECK(len == 2);
+    CHECK(st == 0);
+    CHECK(xbus_reply_byte(reply, 0) == 0x02);
+    CHECK(xbus_reply_byte(reply, 1) == 0x00);
+    CHECK(cmd_len == 7);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+}
+
+static void test_empty_reply(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+
+    fake_reset();
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -1);
+    CHECK(len == 0);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+}
+
+static void test_short_reply(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+
+    fake_reset();
+    status_push(0x82);
+    CHECK(xbus_command(0x82000000u, 0, reply, &len, &st) == -2);
+    CHECK(len == 1);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+}
+
+static void test_next_command_after_timeout(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+    const uint8_t rep[10] = { 0x82, 1, 2, 3, 4, 5, 6, 7, 8, 0 };
+
+    fake_reset();
+    status_push(0x82); /* start a 10-byte reply, then stop */
+    CHECK(xbus_command(0x82000000u, 0, reply, &len, &st) == -2);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+
+    /* The next command resynchronises (the FIFO is now empty) and runs. */
+    reply_on_command(rep, sizeof(rep));
+    CHECK(xbus_command(0x82000000u, 0, reply, &len, &st) == 0);
+    CHECK(len == 10);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+}
+
+static void test_delayed_reply(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0xDEAD;
+    const uint8_t rest[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    fake_reset();
+    status_push(0x82);
+    delay_reply(rest, sizeof(rest), 5);
+    CHECK(xbus_command(0x82000000u, 0, reply, &len, &st) == 0);
+    CHECK(len == 10);
+    CHECK(st == 0);
+}
+
+static void test_over_response(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+    const uint8_t rep[5] = { 0x02, 0x00, 0xAA, 0xBB, 0xCC };
+
+    fake_reset();
+    status_reply(rep, sizeof(rep));
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -3);
+    CHECK(len == 2);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+
+    /* The bounded residue drain emptied the FIFO, so recovery succeeds. */
+    CHECK(xbus_recover() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+}
+
+static void test_bad_opcode(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0;
+    const uint8_t rep[2] = { 0x03, 0x00 };
+
+    fake_reset();
+    status_reply(rep, sizeof(rep));
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -4);
+    CHECK(len == 2);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+    CHECK(xbus_recover() == 0);
+}
+
+static void test_status_fifo_residue(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0, i;
+
+    fake_reset();
+    status_push(0x02);
+    status_push(0x00);
+    for (i = 0; i < 20; i++)
+        status_push(0x55);
+
+    /* 16 residue bytes are drained, the rest stay pending: the reply is
+     * reported as an over-response and the bus needs a resync. */
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -3);
+    CHECK(len == 2);
+    CHECK(status_count() == 4);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+
+    CHECK(xbus_recover() == 0);
+    CHECK(status_count() == 0);
+}
+
+static void test_resync_success(void)
+{
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    CHECK(xbus_recover() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+}
+
+static void test_resync_momentary_empty(void)
+{
+    const uint8_t late[2] = { 0x22, 0x33 };
+
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    status_push(0x11);
+    /* The FIFO goes empty, then more bytes arrive inside the idle window:
+     * this must not be mistaken for a completed resync. */
+    delay_reply(late, sizeof(late), 5);
+    CHECK(xbus_recover() == 0);
+    CHECK(status_count() == 0);
+}
+
+static void test_resync_failure_and_recovery(void)
+{
+    volatile uint32_t reply[4];
+    uint32_t len = 0, st = 0, i;
+    const uint8_t rep[2] = { 0x02, 0x00 };
+
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    for (i = 0; i < 70; i++)
+        status_push(0x55);
+    CHECK(xbus_recover() == -1);
+    CHECK(xbus_sync == XBUS_SYNC_FAILED);
+
+    /* Until an explicit recovery succeeds, commands are refused and no
+     * command byte is written. */
+    cmd_len = 0;
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -8);
+    CHECK(cmd_len == 0);
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == -8);
+    CHECK(cmd_len == 0);
+
+    /* Clear the FIFO and recover explicitly. */
+    status_head = status_tail = 0;
+    update_poll();
+    CHECK(xbus_recover() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+
+    status_reply(rep, sizeof(rep));
+    CHECK(xbus_command(0x02000000u, 0, reply, &len, &st) == 0);
+    CHECK(len == 2);
+}
+
+static void test_sector_read_refused(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    uint32_t i;
+
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    for (i = 0; i < 70; i++)
+        status_push(0x55);
+    CHECK(xbus_recover() == -1);
+    CHECK(xbus_sync == XBUS_SYNC_FAILED);
+
+    mmio_reads = mmio_writes = 0;
+    cmd_len = 0;
+    CHECK(xbus_read_block(0, buf) == -8);
+    CHECK(mmio_reads == 0);
+    CHECK(mmio_writes == 0);
+    CHECK(cmd_len == 0);
+}
+
+static void test_invalid_msf_no_mmio(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+
+    fake_reset();
+    /* Even in a failed sync state the MSF is rejected before any access. */
+    xbus_sync = XBUS_SYNC_FAILED;
+    mmio_reads = mmio_writes = 0;
+    CHECK(xbus_read_block(99u * 4500u + 59u * 75u + 74u + 1u, buf) == -7);
+    CHECK(mmio_reads == 0);
+    CHECK(mmio_writes == 0);
+
+    CHECK(xbus_read_block(0xFFFFFFFFu, buf) == -7);
+    CHECK(mmio_reads == 0);
+    CHECK(mmio_writes == 0);
+}
+
+static void test_media_change(void)
+{
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK((poll_word() & (POLL_MEDIA | POLL_MEDIA_ACCESS)) == 0);
+
+    /* A second media change is acknowledged the same way. */
+    media_bits = POLL_MEDIA;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK((poll_word() & (POLL_MEDIA | POLL_MEDIA_ACCESS)) == 0);
+}
+
+static void test_attach_drain_limit(void)
+{
+    uint32_t i;
+
+    fake_reset();
+    for (i = 0; i < 70; i++)
+        status_push(0x55);
+    CHECK(xbus_attach() == -1);
+    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+}
+
+static void test_sector_read_and_level_held_data(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    fake_reset();
+    data_reply(XBUS_SECTOR_SIZE, 0xA5);
+    status_reply(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == 0);
+    CHECK(buf[0] == 0xA5);
+    CHECK(buf[XBUS_SECTOR_SIZE - 1] == (uint8_t)(0xA5 + XBUS_SECTOR_SIZE - 1));
+    /* POLL_DATA_VALID stays asserted after consumption (5DO); success must
+     * not depend on it clearing. */
+    CHECK((poll_word() & POLL_DATA_VALID) != 0);
+    CHECK(data_count() == 0);
+}
+
+static void test_data_fifo_residue(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x10 }; /* drive error */
+
+    fake_reset();
+    data_reply(XBUS_SECTOR_SIZE + 8, 0x5A);
+    status_reply(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == -4);
+    /* The bounded data drain on the error path removes the residue. */
+    CHECK(data_count() == 0);
+}
+
+static void test_drive_error_before_data(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x10 };
+
+    fake_reset();
+    status_reply(status, sizeof(status));
+    CHECK(xbus_read_block(0, buf) == -4);
+}
+
+int main(void)
+{
+    void *p;
+
+    p = mmap((void *)(uintptr_t)PAGE_BASE, PAGE_LEN, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (p != (void *)(uintptr_t)PAGE_BASE) {
+        perror("mmap fake XBUS");
+        return 1;
+    }
+    xb = (volatile uint32_t *)(uintptr_t)PAGE_BASE;
+
+    test_normal_reply();
+    test_empty_reply();
+    test_short_reply();
+    test_next_command_after_timeout();
+    test_delayed_reply();
+    test_over_response();
+    test_bad_opcode();
+    test_status_fifo_residue();
+    test_resync_success();
+    test_resync_momentary_empty();
+    test_resync_failure_and_recovery();
+    test_sector_read_refused();
+    test_invalid_msf_no_mmio();
+    test_media_change();
+    test_attach_drain_limit();
+    test_sector_read_and_level_held_data();
+    test_data_fifo_residue();
+    test_drive_error_before_data();
+
+    printf("xbus tests: PASS\n");
+    return 0;
+}

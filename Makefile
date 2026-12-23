@@ -44,6 +44,7 @@ HOSTCC ?= cc
 TEST_BIN := $(BUILD)/test_disc_parse
 TEST_BIN2 := $(BUILD)/test_mei_reply
 TEST_BIN3 := $(BUILD)/test_loader
+TEST_BIN4 := $(BUILD)/test_xbus
 
 $(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/util.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
@@ -57,6 +58,12 @@ $(TEST_BIN2): tests/host/test_mei_reply.c src/mei_reply.c src/mei_reply.h | $(BU
 $(TEST_BIN3): tests/host/test_loader.c src/loader.c src/loader.h src/hw.h src/xbus.h src/log.h src/util.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_loader.c src/loader.c -o $@
+
+# The XBUS driver is firmware code; the test maps a fake MMIO page and
+# includes src/xbus.c with the MMIO accessors overridden.
+$(TEST_BIN4): tests/host/test_xbus.c src/xbus.c src/xbus.h src/mei_reply.c src/mei_reply.h src/hw.h src/log.h | $(BUILD)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
+	    tests/host/test_xbus.c src/mei_reply.c -o $@
 
 test: test-host test-rom test-privacy
 test-sanitize: | $(BUILD)
@@ -72,15 +79,22 @@ test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
 	    tests/host/test_loader.c src/loader.c -o $(BUILD)/test_loader_san
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
+	    -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    tests/host/test_xbus.c src/mei_reply.c -o $(BUILD)/test_xbus_san
 	./$(BUILD)/test_san
 	./$(BUILD)/test_mei_san
 	./$(BUILD)/test_loader_san
+	./$(BUILD)/test_xbus_san
 	./$(BUILD)/fuzz_san
 
-test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3)
+test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus
 	./$(TEST_BIN)
 	./$(TEST_BIN2)
 	./$(TEST_BIN3)
+
+test-xbus: $(TEST_BIN4)
+	./$(TEST_BIN4)
 
 test-rom: $(TARGET).bin
 	python3 tools/check_rom.py $(TARGET).bin
@@ -126,4 +140,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test test-host test-rom test-privacy test-sanitize
+.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-sanitize

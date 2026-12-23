@@ -13,7 +13,12 @@ int xbus_attach(void);
 /* Send a 7-byte command (packed big-endian in two words) and collect the
  * status reply.  w0 holds command bytes 0..3, w1 bytes 4..6 in its top 24
  * bits.  The reply is packed four bytes per word and reply_len bytes are
- * valid. */
+ * valid.
+ *
+ * Returns 0 on success, -1 when no reply byte arrived, -2 for a short or
+ * timed-out reply, -3 for an over-response (status residue), -4 for a
+ * malformed reply (opcode mismatch) and -8 when the bus is desynchronised
+ * and cannot be resynchronised. */
 int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
                  uint32_t *reply_len, uint32_t *status);
 
@@ -24,7 +29,12 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
     return (reply[i >> 2] >> (8 * (3 - (i & 3)))) & 0xFFu;
 }
 
-/* Read one 2048-byte data sector at an absolute CD frame. */
+/* Read one 2048-byte data sector at an absolute CD frame.
+ *
+ * Returns 0 on success, -2 for a timeout, -4 for a drive error, -5 for a
+ * malformed reply, -6 for status residue, -7 for an out-of-range MSF and
+ * -8 when the bus is desynchronised and cannot be resynchronised.  The MSF
+ * is validated before any MMIO access. */
 int xbus_read_block(uint32_t block, void *dst);
 
 /* Reset the drive FIFOs through the POLL register.  This is a device reset:
