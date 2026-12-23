@@ -1,8 +1,8 @@
 # Status and checkpoint
 
-Date: 2026-12-23 (round 6). ROM SHA-256:
-`7dd3dfe7fbf32b992d2eecd2dc6bbdfe7a36e0196c9ded1e8a87843063e0e403`
-(29,372 bytes used of 1 MiB, reproducible build).
+Date: 2026-12-23 (round 7). ROM SHA-256:
+`70a55ec4f8940e0694b77a035014e0f32326501f07ed9b3cdfb1a19a41434195`
+(30,328 bytes used of 1 MiB).
 
 ## Verified
 
@@ -122,6 +122,21 @@ Not done in round 6: dipir runtime re-entry, warm reset, disc-swap continuation,
 save/load/NVRAM, SectorECC, ROM file service, biosdevkit 3DO support. Input-driven
 progress past the opening scene was not re-verified (no input script format is
 documented for the CLI).
+
+## Round 7
+
+| Item | Result |
+| --- | --- |
+| R-40 XBUS resync | FIFO synchronisation state added: an abnormal reply marks the bus for resync, a bounded drain (64 bytes) is checked for a really empty FIFO, and later commands are refused (-8) until recovery succeeds. No automatic device reset. Host test: not added (MMIO); emulator boot re-checked |
+| R-41 AIF expansion | the decompressed RO/RW/ZI range is checked against every other component and the staging window; the kernel's own loaded range is excluded so in-place expansion is accepted. Host tests |
+| R-43 MSF limit | `xbus_read_block` rejects an address beyond 99:59:74 and verifies each MSF field before any FIFO write |
+| R-44 track lower bound | range checks now require the block to be at or after track 1's start, not just below the disc end |
+| R-45 session info | a failed command or drive error leaves the multisession flag unknown; the payload is not interpreted as flags and the single-session assumption is logged |
+| R-46 AIF header | branch words are no longer mandatory: NOP and zero are accepted; a foreign word is still rejected |
+| R-48 comments | `checked_add` return contract and `loader_clear_gaps` in-place sort documented |
+| R-42, R-47 | not addressed this round |
+| dipir ABI | the OS kernel was dumped from 5DO and disassembled. Its only dipir table accessor (kernel `0x1bfcc`) validates indices 3..6 and returns `table[index]`; the kernel calls index 5 (SectorECC) and index 10 (Disc OS version). Index 0 (runtime entry) was not called during 120,000 frames of play or after a media swap, so its argument contract is still unknown. `rom_dipir_entry` remains unimplemented |
+| 5DO regression | the final ROM boots the disc OS (handoff reached, no XBUS refusal) |
 
 ## Next steps
 

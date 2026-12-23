@@ -25,7 +25,12 @@ resident_start:
     b       close_romfile
     b       disc_os_version
 
+@ Record the call arguments and return address in scratch cells so the C
+@ handler can log them (r0-r3 and lr are otherwise clobbered by its prologue).
 dipir_entry:
+    ldr     r12, =0x80
+    stmia   r12, {r0-r3}
+    str     lr, [r12, #16]
     ldr     pc, =rom_dipir_entry
 @ RSA services report success unconditionally.  This boot ROM performs no
 @ signature verification and must not be described as authenticated boot.

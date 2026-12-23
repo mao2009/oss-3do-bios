@@ -16,7 +16,8 @@ static int overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen)
     return a < bend && b < aend;
 }
 
-/* n + add without wrapping; returns 0 when it would overflow. */
+/* n + add without wrapping.  Returns 0 and stores the sum, or -1 on
+ * overflow (nothing is stored). */
 static int checked_add(uint32_t n, uint32_t add, uint32_t *out)
 {
     if (n > 0xFFFFFFFFu - add)
@@ -204,7 +205,9 @@ void loader_clear_gaps(LoadSet *set, uint32_t dram_size)
     uint32_t limit = dram_size - LOADER_STACK_RESERVE;
     uint32_t i, j;
 
-    /* Ascending address order, without changing the recorded order. */
+    /* Sort the ranges into ascending address order in place.  The recorded
+     * order is therefore not preserved: callers must not rely on it (the
+     * boot path only uses the ranges for gap clearing after this point). */
     for (i = 0; i + 1 < set->count; i++) {
         for (j = 0; j + 1 < set->count - i; j++) {
             if (set->ranges[j].dest > set->ranges[j + 1].dest) {
@@ -249,12 +252,16 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
         log_str("kernel: not inside a loaded component\n");
         return -1;
     }
-    /* AIF header: four branch words to the decompressor, then SWI OS_Exit.
-     * Verified against a commercial disc OS kernel: 0x00..0x0C are ARM
-     * branches (bits 27..25 = 101) and 0x10 is 0xEF000011. */
+    /* AIF header: the first four words are the decompressor entry.  The
+     * format allows branches, but a non-compressed image may use NOPs or
+     * zero there, so only clearly foreign words are rejected.  The one
+     * commercial kernel checked uses branches, which is not treated as a
+     * requirement for every AIF. */
     for (i = 0; i < 4; i++) {
-        if ((be32(h + i * 4) & 0x0E000000u) != 0x0A000000u) {
-            log_str("kernel: AIF header is not a branch\n");
+        uint32_t w = be32(h + i * 4);
+        if (w != 0 && w != 0xE1A00000u &&
+            (w & 0x0E000000u) != 0x0A000000u) {
+            log_str("kernel: unexpected AIF header word\n");
             return -1;
         }
     }
@@ -275,11 +282,31 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
             log_str("kernel: bad AIF image sizes\n");
             return -1;
         }
+        uint32_t total;
         if (checked_add(kernel, ro, &end) != 0 ||
             checked_add(end, rw, &end) != 0 ||
             checked_add(end, zi, &end) != 0 ||
             end > dram_size - LOADER_STACK_RESERVE) {
             log_str("kernel: image size outside DRAM\n");
+            return -1;
+        }
+        total = end - kernel;
+        /* The decompressed image must not land on another component
+         * (misc, earlier records) or on the staging window.  The kernel's
+         * own loaded range is excluded: in-place expansion is legitimate. */
+        for (i = 0; i < set->count; i++) {
+            if (kernel >= set->ranges[i].dest &&
+                kernel < set->ranges[i].dest + set->ranges[i].size)
+                continue;
+            if (overlaps(kernel, total, set->ranges[i].dest,
+                         set->ranges[i].size)) {
+                log_str("kernel: image overlaps another component\n");
+                return -1;
+            }
+        }
+        if (overlaps(kernel, total, STAGING_ADDR,
+                     dram_size - LOADER_STACK_RESERVE - STAGING_ADDR)) {
+            log_str("kernel: image overlaps staging\n");
             return -1;
         }
     }

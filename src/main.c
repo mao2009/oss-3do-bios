@@ -93,6 +93,19 @@ int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
     (void)a2;
     (void)a3;
     REG32(0x70) = REG32(0x70) + 1;
+    log_str("dipir: a0=");
+    log_hex(REG32(0x80));
+    log_str(" a1=");
+    log_hex(REG32(0x84));
+    log_str(" a2=");
+    log_hex(REG32(0x88));
+    log_str(" a3=");
+    log_hex(REG32(0x8C));
+    log_str(" lr=");
+    log_hex(REG32(0x90));
+    log_str(" poll=");
+    log_hex(REG32(XBUS_POLL));
+    log_str("\n");
     /* Runtime disc re-entry is not implemented yet. */
     return -1;
 }

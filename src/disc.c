@@ -45,6 +45,11 @@ int disc_range_ok(uint32_t first, uint32_t count)
 
     if (!disc_media_valid || count == 0 || disc_end_block == 0)
         return 0;
+    /* The boot data lives in track 1: both the track start and the disc end
+     * bound the range (a read below the track start is not a valid boot
+     * read even though the disc itself starts earlier). */
+    if (first < disc_track_first)
+        return 0;
     if (first > disc_end_block)
         return 0;
     if (first > 0xFFFFFFFFu - (count - 1))
@@ -180,18 +185,30 @@ int disc_track_start(uint32_t *first_block)
         disc_end_block = em * 4500u + es * 75u + ef;
     }
 
-    /* Session information (multisession flag). */
-    if (xbus_command(0x8D000000u, 0, reply, &len, &status) == 0 && len >= 2) {
-        uint32_t flags = xbus_reply_byte(reply, 1);
-        if (status & 0x10)
-            log_str("cd: session info drive error\n");
-        log_str("cd session flags=");
-        log_hex(flags);
-        log_str("\n");
-        if (flags & 0x80) {
+    /* Session information (multisession flag).  A failed command or a
+     * drive error means the flag is unknown: the payload is not interpreted
+     * as flags in that case (R-45). */
+    {
+        int have_session = 0;
+        uint32_t flags = 0;
+        if (xbus_command(0x8D000000u, 0, reply, &len, &status) != 0 ||
+            len < 2) {
+            log_str("cd: session information unavailable\n");
+        } else if (status & 0x10) {
+            log_str("cd: session information drive error\n");
+        } else {
+            flags = xbus_reply_byte(reply, 1);
+            have_session = 1;
+            log_str("cd session flags=");
+            log_hex(flags);
+            log_str("\n");
+        }
+        if (have_session && (flags & 0x80)) {
             log_str("cd: multisession unsupported\n");
             return -1;
         }
+        if (!have_session)
+            log_str("cd: assuming a single session\n");
     }
 
     /* Track 1 TOC. */

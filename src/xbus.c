@@ -19,6 +19,39 @@
  * reply and its status position.
  */
 
+/* FIFO synchronisation state.
+ *   0: in sync
+ *   1: resynchronisation needed (a reply was short, late or too long)
+ *   2: recovery failed; commands are refused until xbus_recover() succeeds
+ */
+static uint32_t xbus_sync_state;
+
+#define XBUS_RESYNC_DRAIN 64u
+
+/* Drain what is currently pending and check that the FIFO is really empty.
+ * This never resets the device: an OS-owned drive stays configured. */
+static int xbus_resync(void)
+{
+    uint32_t i;
+
+    for (i = 0; i < XBUS_RESYNC_DRAIN && (REG32(XBUS_POLL) & POLL_STAT_VALID);
+         i++)
+        (void)REG32(XBUS_CMDSTAT);
+    if (REG32(XBUS_POLL) & POLL_STAT_VALID) {
+        xbus_sync_state = 2;
+        return -1;
+    }
+    xbus_sync_state = 0;
+    return 0;
+}
+
+/* Explicit recovery entry for callers that know the bus may be desynced. */
+int xbus_recover(void)
+{
+    xbus_sync_state = 1;
+    return xbus_resync();
+}
+
 static int wait_mask(uint32_t mask)
 {
     uint32_t t = XBUS_TIMEOUT;
@@ -59,10 +92,8 @@ static int drain_status(uint32_t opcode, uint32_t reply[4],
          * delayed reply, not the end of it. */
         for (count = 0; count < expected && count < 16; count++) {
             if (wait_mask(POLL_STAT_VALID)) {
-                /* The rest of a late reply would desync the next command:
-                 * drain a bounded residue before reporting the timeout. */
-                for (i = 0; i < 16 && (REG32(XBUS_POLL) & POLL_STAT_VALID); i++)
-                    (void)REG32(XBUS_CMDSTAT);
+                /* The rest of a late reply would desync the next command. */
+                xbus_sync_state = 1;
                 return -2;
             }
             bytes[count] = (uint8_t)(REG32(XBUS_CMDSTAT) & 0xFFu);
@@ -91,6 +122,8 @@ static int drain_status(uint32_t opcode, uint32_t reply[4],
         (void)REG32(XBUS_CMDSTAT);
         excess = 1;
     }
+    if (excess || (REG32(XBUS_POLL) & POLL_STAT_VALID))
+        xbus_sync_state = 1;
 
     reply[0] = reply[1] = reply[2] = reply[3] = 0;
     for (i = 0; i < len; i++)
@@ -160,6 +193,13 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
     *reply_len = 0;
     if (status)
         *status = 0;
+
+    /* A desynced FIFO is resynchronised once, then commands are refused if
+     * that failed.  No device reset is issued. */
+    if (xbus_sync_state != 0 && xbus_resync() != 0) {
+        log_str("cd: xbus not resynchronised; command refused\n");
+        return -8;
+    }
     for (i = 0; i < 4; i++)
         REG32(XBUS_CMDSTAT) = (uint8_t)(w0 >> (24 - 8 * i));
     for (i = 0; i < 3; i++)
@@ -175,15 +215,25 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
     return r;
 }
 
+#define MSF_MAX_FRAME (99u * 4500u + 59u * 75u + 74u)
+
 int xbus_read_block(uint32_t block, void *dst)
 {
     uint8_t *bytes = (uint8_t *)dst;
     uint32_t w0, w1, i;
 
+    /* The command carries three binary MSF fields.  Reject an address that
+     * cannot be represented before touching the FIFO (R-43). */
+    if (block > MSF_MAX_FRAME) {
+        log_str("cd: read block out of MSF range\n");
+        return -7;
+    }
     {
         uint32_t rem, minutes, seconds, frames;
         minutes = udivmod32(block, 4500u, &rem);
         seconds = udivmod32(rem, 75u, &frames);
+        if (minutes > 99 || seconds > 59 || frames > 74)
+            return -7;
         w0 = (0x10u << 24) | (minutes << 16) | (seconds << 8) | frames;
     }
     w1 = 1u << 24; /* byte 6: sector count */

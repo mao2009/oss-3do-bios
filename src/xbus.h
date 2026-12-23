@@ -27,8 +27,13 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
 /* Read one 2048-byte data sector at an absolute CD frame. */
 int xbus_read_block(uint32_t block, void *dst);
 
-/* Reset the drive FIFOs through the POLL register. */
+/* Reset the drive FIFOs through the POLL register.  This is a device reset:
+ * only use it with a documented reason, never unconditionally. */
 void xbus_reset(void);
+
+/* Resynchronise the status FIFO after an abnormal reply.  Returns 0 on
+ * success; on failure later commands are refused until this succeeds. */
+int xbus_recover(void);
 
 /* Software divide (the ARM60 has no divide instruction). */
 uint32_t udivmod32(uint32_t n, uint32_t d, uint32_t *rem);

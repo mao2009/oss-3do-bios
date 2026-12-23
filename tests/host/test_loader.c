@@ -289,6 +289,51 @@ static void test_kernel_aif(void)
           "overflowing ZI rejected");
     put_be32(h + 0x1C, 0x100u);
 
+    /* NOP and zero are allowed in the AIF header words (R-46). */
+    put_be32(h + 0, 0xE1A00000u);
+    put_be32(h + 4, 0);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "NOP/zero AIF header words accepted");
+    put_branch(h, 0);
+    put_branch(h, 1);
+
+    /* A foreign word is still rejected. */
+    put_be32(h + 8, 0xFFFFFFFFu);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "foreign AIF header word rejected");
+    put_branch(h, 2);
+
+    /* The decompressed image must not overlap another component (R-41). */
+    set.count = 2;
+    set.ranges[1].dest = 0x20200;
+    set.ranges[1].size = 0x100;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "expanded image overlapping another component rejected");
+    set.count = 1;
+
+    /* In-place expansion over the kernel's own loaded range is accepted. */
+    set.ranges[0].size = 0x400;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "in-place expansion accepted");
+
+    /* Expansion reaching the staging window is rejected. */
+    set.ranges[0].dest = 0x90000u;
+    set.ranges[0].size = 0x1000;
+    {
+        uint8_t *h2 = (uint8_t *)(uintptr_t)0x90000u;
+        memset(h2, 0, 0x1000);
+        for (i = 0; i < 4; i++)
+            put_branch(h2, i);
+        put_be32(h2 + 0x10, 0xEF000011u);
+        put_be32(h2 + 0x14, 0x20000u);
+        h2[0x94] = 23;
+        memcpy(h2 + 0xC0, "Test", 4);
+        check(loader_validate_kernel(0x90000u, &set, DRAM_SIZE) == -1,
+              "expansion into staging rejected");
+    }
+    set.ranges[0].dest = k;
+    set.ranges[0].size = 0x400;
+
     /* Not covered by any loaded component. */
     set.ranges[0].size = 0x80;
     check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
