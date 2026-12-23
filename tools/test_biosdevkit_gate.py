@@ -109,6 +109,17 @@ def invoke(argv: list[str]) -> tuple[int, str, str]:
 
 
 @contextlib.contextmanager
+def no_ci():
+    """Run as a developer would, even when the test suite runs in CI."""
+    saved = {name: os.environ.pop(name) for name in gate.CI_ENV_VARS
+             if name in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
+
+
+@contextlib.contextmanager
 def pinned(tool: Path | None = None, *, commit: str = "a" * 40,
            version: str = "0.1.0", digest: str | None = None):
     if digest is None and tool is not None:
@@ -157,7 +168,8 @@ class GateCase(unittest.TestCase):
 
 class Modes(GateCase):
     def test_missing_tool_optional_skips(self) -> None:
-        with mock.patch.object(gate, "DEFAULT_REPO", self.tmp / "absent"), \
+        with no_ci(), \
+                mock.patch.object(gate, "DEFAULT_REPO", self.tmp / "absent"), \
                 mock.patch.dict(os.environ, {"BIOSDEVKIT": ""}):
             code, out, _ = invoke(["--rom", str(self.rom), "--mode", "optional"])
         self.assertEqual(code, 0)
@@ -408,8 +420,9 @@ class ReportPolicy(GateCase):
 
     def test_additional_warn_can_be_approved(self) -> None:
         report = make_report(warn=("elf.header",))
-        self.assert_passes(self.run_gate("--allow-warn",
-                                        "elf.header=ok", report=report))
+        with no_ci():
+            self.assert_passes(self.run_gate("--allow-warn",
+                                            "elf.header=ok", report=report))
 
     def test_unapproved_warn_fails(self) -> None:
         report = make_report(warn=("elf.header",))
