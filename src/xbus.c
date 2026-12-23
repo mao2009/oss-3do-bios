@@ -123,11 +123,25 @@ static enum xbus_state xbus_state = XBUS_STATE_IDLE;
 static int xbus_data_unproven;
 
 /* Identity result of the last transfer: 1 header matched the block, 0 no
- * header (cooked data), -1 not reached (failure). */
+ * header, -1 not reached (failure).  Only meaningful for RAW data. */
 static int xbus_last_ident;
 
+/*
+ * Transfer format contract.
+ *
+ * The MEI data stream observed on every verified emulator is 2048 bytes of
+ * cooked user data (the ISO volume label sits at offset 40, and there is no
+ * sync pattern, header, EDC or ECC).  Raw sectors are therefore NOT assumed:
+ * interpreting 2048 cooked bytes as a raw sector would invent a header that
+ * the drive never sent.  A raw format exists only behind this explicit
+ * switch, and nothing selects it because there is no evidence that the MEI
+ * READ command returns raw data.
+ */
+enum xbus_data_format { XBUS_DATA_COOKED = 0, XBUS_DATA_RAW = 1 };
+static enum xbus_data_format xbus_data_format = XBUS_DATA_COOKED;
+
 /* One sector transfer (defined below the recovery helpers). */
-static int xbus_transfer_locked(uint32_t block, void *dst, int strict);
+static int xbus_transfer_locked(uint32_t block, void *dst);
 
 /*
  * Status-FIFO framing state.  Invariants:
@@ -181,14 +195,16 @@ static uint32_t xbus_critical_enter(void)
 {
     uint32_t cpsr;
 
-    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
-    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr | 0xC0u)); /* IRQ | FIQ */
+    /* The memory clobbers keep the compiler from moving accesses to the
+     * guarded state across the mask (CR14-04). */
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr) :: "memory");
+    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr | 0xC0u) : "memory"); /* IRQ | FIQ */
     return cpsr;
 }
 
 static void xbus_critical_exit(uint32_t cpsr)
 {
-    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr));
+    __asm__ volatile ("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
 }
 #else
 static uint32_t xbus_critical_enter(void) { return 0; }
@@ -959,7 +975,7 @@ static int xbus_sector_ident(uint32_t block, const uint8_t *s)
  * dst is written only on success, so a failed transfer never leaves old or
  * partial bytes in the caller's buffer.
  */
-static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
+static int xbus_transfer_locked(uint32_t block, void *dst)
 {
     XbusCommand command;
     uint32_t i;
@@ -1045,7 +1061,9 @@ static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
         return -4;
     }
 
-    r = xbus_sector_ident(block, xbus_sector);
+    r = xbus_data_format == XBUS_DATA_RAW
+            ? xbus_sector_ident(block, xbus_sector)
+            : 0;
     xbus_last_ident = r;
     if (r < 0) {
         log_str("cd: sector address mismatch\n");
@@ -1054,9 +1072,7 @@ static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
         xbus_state = XBUS_STATE_CANCELLING;
         return -9;
     }
-    if (r == 0)
-        log_str(strict ? "cd: sector has no address header (cooked data)\n"
-                       : "cd: sector has no address header\n");
+
 
     if (dst)
         mem_copy(dst, xbus_sector, XBUS_SECTOR_SIZE);
@@ -1115,7 +1131,7 @@ int xbus_read_block(uint32_t block, void *dst)
     {
         int strict = xbus_state == XBUS_STATE_SCRUB_REQUIRED;
 
-        rc = xbus_transfer_locked(block, strict ? 0 : dst, strict);
+        rc = xbus_transfer_locked(block, strict ? 0 : dst);
         if (rc == 0 && strict && xbus_last_ident != 1) {
             /* A cooked sector carries no address header, so after a reset the
              * driver cannot prove that the transfer was not shifted by stale

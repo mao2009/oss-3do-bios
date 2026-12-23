@@ -155,6 +155,15 @@ static void make_sector(uint8_t *s, uint32_t block, uint8_t seed)
         s[i] = (uint8_t)(seed + i);
 }
 
+static void data_push(const uint8_t *p, uint32_t n)
+{
+    CHECK(data_tail + n <= DQ_CAP);
+    memcpy(&data_fifo[data_tail], p, n);
+    data_tail += n;
+    data_announced = 1;
+    update_poll();
+}
+
 static void data_reply_sector(uint32_t block, uint8_t seed)
 {
     make_sector(&data_fifo[data_tail], block, seed);
@@ -410,6 +419,7 @@ static void fake_reset(void)
     xbus_recover_failures = 0;
     xbus_state = XBUS_STATE_IDLE;
     xbus_data_unproven = 0;
+    xbus_data_format = XBUS_DATA_COOKED;
     xbus_busy = 0;
     update_poll();
 }
@@ -890,14 +900,15 @@ static void test_data_timeout(void)
     CHECK(xbus_state == XBUS_STATE_CANCELLING);
     CHECK(xbus_sync == XBUS_SYNC_NEEDED);
 
-    /* The next read resets the device and then runs in strict mode: the
-     * sector must identify itself as the requested block. */
+    /* The next read resets the device, but the stream is cooked user data:
+     * there is no address header, so strict mode cannot prove the transfer
+     * and refuses it instead of committing a guess. */
     sector_on_command(0, 0x22);
     reply_on_command(status, sizeof(status));
     memset(buf, 0xCC, sizeof(buf));
-    CHECK(xbus_read_block(0, buf) == 0);
-    CHECK(buf[16] == (uint8_t)(0x22 + 16));
-    CHECK(xbus_state == XBUS_STATE_IDLE);
+    CHECK(xbus_read_block(0, buf) == -9);
+    CHECK(buf[0] == 0xCC);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 }
 
 static void test_status_timeout_after_data(void)
@@ -970,10 +981,11 @@ static void test_late_data_before_cancel_discarded(void)
     (void)XBUS_READ32(XBUS_POLL);
     CHECK(data_count() == 8);
 
+    xbus_data_format = XBUS_DATA_RAW;
     sector_on_command(0, 0x33);
     reply_on_command(status, sizeof(status));
     /* The reset discarded the stale bytes; the strict transfer proves the
-     * sector and is committed. */
+     * sector (raw header) and is committed. */
     CHECK(xbus_read_block(0, buf) == 0);
     CHECK(buf[16] == (uint8_t)(0x33 + 16));
     CHECK(xbus_state == XBUS_STATE_IDLE);
@@ -1101,6 +1113,7 @@ static void test_status_and_data_state_independent(void)
      * status FIFO is usable again. */
     fake_quiesce();
     CHECK(xbus_reset() == 0);
+    xbus_data_format = XBUS_DATA_RAW;
     sector_on_command(0, 0x44);
     reply_on_command((const uint8_t *)"\x10\x00", 2);
     CHECK(xbus_read_block(0, buf) == 0);
@@ -1128,7 +1141,9 @@ static void test_recovery_from_reset_required(void)
     CHECK(xbus_recover() == 0);
     CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
 
-    /* A read after recovery works and proves itself (strict mode). */
+    /* A read after recovery works and proves itself when the format carries
+     * an address header (raw).  Cooked data would be refused. */
+    xbus_data_format = XBUS_DATA_RAW;
     sector_on_command(0, 0x55);
     reply_on_command(status, sizeof(status));
     CHECK(xbus_read_block(0, buf) == 0);
@@ -1149,7 +1164,8 @@ static void test_repeated_faults_bounded(void)
         CHECK(xbus_read_block(0, buf) == -2);
         CHECK(xbus_state == XBUS_STATE_CANCELLING);
 
-        /* The next read resets and proves itself (strict mode). */
+        /* The next read resets and proves itself (strict mode, raw header). */
+        xbus_data_format = XBUS_DATA_RAW;
         sector_on_command(0, (uint8_t)(0x10 + i));
         reply_on_command(status, sizeof(status));
         CHECK(xbus_read_block(0, buf) == 0);
@@ -1351,6 +1367,33 @@ static void test_read_command_msf_boundaries(void)
     }
 }
 
+/* Cooked user data that happens to look like a raw header with a different
+ * MSF must not be rejected: in cooked format the bytes are never interpreted
+ * as a header (CR14-01). */
+static void test_cooked_sync_lookalike_accepted(void)
+{
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    uint8_t sec[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+
+    make_sector(sec, 2, 0x60); /* header claims block 2 */
+    fake_reset();
+    data_push(sec, XBUS_SECTOR_SIZE);
+    status_reply(status, sizeof(status));
+    memset(buf, 0xCC, sizeof(buf));
+    CHECK(xbus_read_block(1, buf) == 0);
+    CHECK(buf[12] == sec[12]);
+
+    /* The same bytes in raw format are a contradiction and are rejected. */
+    fake_reset();
+    xbus_data_format = XBUS_DATA_RAW;
+    data_push(sec, XBUS_SECTOR_SIZE);
+    status_reply(status, sizeof(status));
+    memset(buf, 0xCC, sizeof(buf));
+    CHECK(xbus_read_block(1, buf) == -9);
+    CHECK(buf[0] == 0xCC);
+}
+
 static void test_late_status_byte_after_reply(void)
 {
     volatile uint32_t reply[4];
@@ -1374,8 +1417,9 @@ static void test_sector_address_mismatch_rejected(void)
     const uint8_t status[2] = { 0x10, 0x00 };
 
     fake_reset();
-    /* A sector for another block: the address header contradicts the
+    /* Raw-format contract: a sector for another block contradicts the
      * request, so it is never committed. */
+    xbus_data_format = XBUS_DATA_RAW;
     data_reply_sector(2, 0x60);
     status_reply(status, sizeof(status));
     memset(buf, 0xCC, sizeof(buf));
@@ -1427,8 +1471,9 @@ static void test_strict_rejects_other_sector(void)
     CHECK(xbus_read_block(0, buf) == -2);
     fake_quiesce();
 
-    /* After a reset, a complete-looking sector for a different block is
+    /* After a reset, a complete-looking raw sector for a different block is
      * exactly the new/old mix the identity check exists for. */
+    xbus_data_format = XBUS_DATA_RAW;
     sector_on_command(3, 0x80);
     reply_on_command(status, sizeof(status));
     memset(buf, 0xCC, sizeof(buf));
@@ -1635,6 +1680,7 @@ int main(void)
     test_over_response_at_final_poll();
     test_slow_drive_within_budget();
     test_short_data_is_a_documented_limitation();
+    test_cooked_sync_lookalike_accepted();
     test_read_command_bytes();
     test_named_command_bytes();
     test_read_command_msf_boundaries();

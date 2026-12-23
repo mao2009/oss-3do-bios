@@ -60,15 +60,12 @@ rom_launcher:
     beq     .Lcold_boot
     ldr     r0, =0x40
     ldr     r1, [r0]
-    cmp     r1, #0
-    beq     .Lcold_boot
-    @ Validity: the continuation must be inside the boot ROM.
-    ldr     r2, =0x03000000
+    @ Validity: only the canonical continuation label, word-aligned.
+    ldr     r2, =xbus_dipir_resume
     cmp     r1, r2
-    blo     .Lcold_boot
-    ldr     r2, =0x0301F000
-    cmp     r1, r2
-    bhs     .Lcold_boot
+    bne     .Lcold_boot
+    tst     r1, #3
+    bne     .Lcold_boot
     @ Validity: only a supervisor context may be resumed.
     mrs     r2, spsr
     and     r2, r2, #0x1F
@@ -80,6 +77,10 @@ rom_launcher:
     mov     pc, r1
 
 .Lcold_boot:
+    @ Never leave stale resume information behind.
+    ldr     r0, =0x40
+    mov     r1, #0
+    str     r1, [r0]
     @ Supervisor mode, IRQ and FIQ masked.
     msr     cpsr_c, #0xD3
 
@@ -224,12 +225,14 @@ xbus_dipir_reset:
     push    {lr}
     mov     r3, #0
     ldr     r0, =0x40
-    adr     r1, 1f
+    ldr     r1, =xbus_dipir_resume
     str     r1, [r0]
     ldr     r0, =0x03400028
     mov     r1, #0x30              @ soft reset | clear DIPIR
     str     r1, [r0]
 1:
+    .global xbus_dipir_resume
+xbus_dipir_resume:
     ldr     r0, =0x40
     mov     r1, #0
     str     r1, [r0]

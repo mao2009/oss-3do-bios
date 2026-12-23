@@ -145,16 +145,27 @@ int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
     return -1;
 }
 
+/* Version/revision live at AIF header offsets 0x94/0x95. */
+#define AIF_VERSION_OFFSET 0x94u
+#define AIF_VERSION_SPAN   2u
+
 uint32_t rom_disc_os_version(void)
 {
     uint32_t kernel = BOOT_KERNEL_AIF;
+    uint32_t dram = BOOT_DRAM_SIZE;
     uint8_t version, revision;
 
     dipir_slot(dipir_cpsr())[2]++;
-    if (kernel < 0x00010000u)
+    /* The cell is written by the boot ROM, but dipir runs after the disc OS
+     * owns memory: never dereference it without both a lower and an upper
+     * bound, and check the addition against the DRAM size instead of
+     * wrapping (CR14-03). */
+    if (kernel < 0x00010000u || dram == 0)
         return 0;
-    version = *(volatile uint8_t *)(kernel + 0x94);
-    revision = *(volatile uint8_t *)(kernel + 0x95);
+    if (kernel > dram - AIF_VERSION_OFFSET - AIF_VERSION_SPAN)
+        return 0;
+    version = *(volatile uint8_t *)(kernel + AIF_VERSION_OFFSET);
+    revision = *(volatile uint8_t *)(kernel + AIF_VERSION_OFFSET + 1);
     return ((uint32_t)version << 8) | revision;
 }
 

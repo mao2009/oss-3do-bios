@@ -77,13 +77,20 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
  * identifies itself (CD address header) as the requested block.
  *
  * The MEI data stream is 2048 bytes of cooked user data (the volume label is
- * at offset 40), so a normal sector has no address header and strict mode
- * cannot prove it: the read is refused and the bounded recovery budget
+ * at offset 40), and raw format is not assumed without evidence, so a normal
+ * sector has no address header and strict mode cannot prove it: the read is
+ * refused and the bounded recovery budget
  * decides when the data path is declared failed.  This is deliberate - no
  * guess is committed - and it means a CD fault can make the drive unusable
  * until an explicit device reset.  Short data phases cannot be detected at
  * all while POLL_DATA_VALID is level-held; framing, not content, is what the
  * driver guarantees.
+ *
+ * Re-entrancy contract: the busy guard masks IRQ and FIQ around its
+ * check-and-set and restores CPSR exactly, so it is safe from any privileged
+ * mode that can write CPSR.  A nested call (for example from an FIQ handler)
+ * is refused with an error, never queued.  Runtime dipir re-entry is NOT
+ * implemented; only the boot thread calls this driver.
  *
  * dst is written only after a complete transfer, so a failed read leaves it
  * unchanged.
