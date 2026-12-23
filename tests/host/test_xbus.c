@@ -786,6 +786,14 @@ static void test_media_ack_clears_dipir(void)
     CHECK((poll_word() & (POLL_MEDIA | POLL_MEDIA_ACCESS)) == 0);
     CHECK(xbus_state == XBUS_STATE_IDLE);
 
+    /* Each DIPIR register has two 16-bit fields; the upper CURRENT counts. */
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    xb[(XBUS_DIPIR2 - PAGE_BASE) / 4] = 0x80000000u;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK(dipir_reset_calls == 1);
+
     /* A clean path without the latch does not reset the CLIO. */
     fake_reset();
     CHECK(xbus_attach() == 0);

@@ -107,7 +107,7 @@ int xbus_reset(void);
 
 /* Recover the bus after a fault.  Handles both FIFO states: status framing is
  * resynchronised, and an unfinished data transfer is cancelled with a bounded
- * device reset followed by reinitialisation (unit selection preserved, media
+ * device reset followed by reinitialisation (MEI unit 0 selected, media
  * access acknowledged, DIPIR latch cleared through the CLIO reset).  Returns 0 when the bus is usable again, -1 when the
  * bounded attempts are exhausted or the reset cannot be verified.  Once the
  * bounded attempts are exhausted, further calls are refused without touching

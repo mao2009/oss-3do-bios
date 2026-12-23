@@ -453,10 +453,16 @@ static void xbus_media_ack_locked(void)
     if ((XBUS_READ32(XBUS_DIPIR1) & XBUS_DIPIR_CURRENT) ||
         (XBUS_READ32(XBUS_DIPIR2) & XBUS_DIPIR_CURRENT)) {
         xbus_dipir_reset();
-        /* The CLIO reset may have cleared the unit selection and the FIFOs. */
+        /* The CLIO reset may have cleared the unit selection and the FIFOs;
+         * MEI unit 0 is the only unit this ROM uses. */
         XBUS_WRITE32(XBUS_SEL, 0);
         XBUS_WRITE32(XBUS_POLL, POLL_MEDIA_ACCESS);
         xbus_sync = XBUS_SYNC_NEEDED;
+        /* The second acknowledgement is itself a POLL write and can latch
+         * media access again.  Verify once; do not reset in a loop. */
+        if ((XBUS_READ32(XBUS_DIPIR1) & XBUS_DIPIR_CURRENT) ||
+            (XBUS_READ32(XBUS_DIPIR2) & XBUS_DIPIR_CURRENT))
+            log_str("xbus: DIPIR still current after reset\n");
         /* No transfer state is changed here: an outstanding transfer stays
          * unproven (strict read required), while an idle path stays idle -
          * the CLIO reset cannot make a completed transfer incomplete. */

@@ -48,8 +48,9 @@
  * input; the reset entry resumes at BOOT_DIPIR_CONT when it is published. */
 #define CLIO_RESET_SOFT        0x00000010u
 #define CLIO_RESET_CLEAR_DIPIR 0x00000020u
-/* XBUS DIPIR latch bits: CURRENT blocks FIFO access to the selected unit. */
-#define XBUS_DIPIR_CURRENT     0x00008000u
+/* XBUS DIPIR latch bits: CURRENT blocks FIFO access to the selected unit.
+ * Each 32-bit DIPIR register holds two 16-bit fields, so both halves count. */
+#define XBUS_DIPIR_CURRENT     0x80008000u
 
 #define ADBIO_OTHERROM  0x00000040u
 #define ADBIO_ROM2SEL   0x00000004u

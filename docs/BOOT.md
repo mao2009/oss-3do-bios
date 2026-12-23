@@ -10,12 +10,12 @@ The ARM60 (ARMv3, big endian) resets at address 0 with the boot ROM aliased
 over low memory. The reset word jumps to the permanent ROM mapping at
 `0x03000000` before anything else, then:
 
-1. enters SVC mode with IRQ/FIQ masked,
-2. writes zero to DRAM scratch `0x3C`, which releases the ROM overlay,
-3. checks the one-shot DIPIR warm-resume contract (sentinel `0x34`, CSTAT
+1. writes zero to DRAM scratch `0x3C`, which releases the ROM overlay,
+2. checks the one-shot DIPIR warm-resume contract (sentinel `0x34`, CSTAT
    `0x40`, continuation at `0x40` inside the ROM mapping, SVC context). A
    match returns to the interrupted context instead of continuing the cold
    path; see section 3,
+3. enters SVC mode with IRQ/FIQ masked (cold path only),
 4. decodes DRAM size from MADAM `MSYS` (`0x03300004`):
    `((1 << ((v >> 4) & 6)) >> 2) + ((1 << ((v >> 2) & 6)) >> 2)` MiB,
 5. clears DRAM `[0, 0x10000)`,
@@ -116,7 +116,11 @@ CSTAT DIPIR reset reason bit (`0x40`) is set, the continuation lies inside the
 boot ROM and `SPSR_svc` describes a supervisor context.  The continuation
 clears the cell, writes `CSTAT = 0x20` (clear the reset reason) and returns
 with `movs pc, lr`, restoring CPSR from `SPSR_svc`.  DRAM is never cleared on
-this path.  Only SVC context is supported.
+this path.  Only SVC context is supported.  The preservation of
+`SPSR_svc`/`R14_svc` across the reset is the CLIO/ARM behaviour modeled by the
+reference emulator and assumed by the boot cells; it is not an ARM
+architectural guarantee and remains `HARDWARE_UNVERIFIED`.  The warm-resume
+assembly itself is covered by emulator boot, not by a host test.
 
 ### Reset and abandoned transfers
 
