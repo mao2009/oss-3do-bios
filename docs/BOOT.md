@@ -11,8 +11,9 @@ over low memory. The reset word jumps to the permanent ROM mapping at
 `0x03000000` before anything else, then:
 
 1. writes zero to DRAM scratch `0x3C`, which releases the ROM overlay,
-2. checks the one-shot DIPIR warm-resume contract (sentinel `0x34`, CSTAT
-   `0x40`, continuation at `0x40` inside the ROM mapping, SVC context). A
+2. checks the warm-reset evidence (sentinel `0x34` and a preserved stack).
+   A published DIPIR continuation at `0x40` is resumed first; otherwise a
+   surviving non-SVC context is resumed when its registers are intact. A
    match returns to the interrupted context instead of continuing the cold
    path; see section 3,
 3. enters SVC mode with IRQ/FIQ masked (cold path only),
@@ -126,7 +127,11 @@ CURRENT bit for the selected unit; while it is set, CLIO aborts FIFO accesses
 to that unit (the first command byte raises a data abort).  Every
 acknowledgement path (attach and recovery) therefore clears the latch with
 the CLIO reset (`CSTAT = 0x30`: soft reset | clear DIPIR), re-selects MEI
-unit 0 and re-establishes FIFO framing afterwards.
+unit 0 and re-establishes FIFO framing afterwards.  An acknowledgement is
+itself a POLL write and can latch media access again while the drive still
+asserts it, so the reset/acknowledge round is bounded (two attempts) and
+followed by one final reset that is not acknowledged again; a latch that
+survives that fails the framing state instead of being ignored.
 
 The CLIO reset asserts the ARM reset input but keeps DRAM and the interrupted
 context.  `xbus_dipir_reset()` publishes its continuation at boot cell `0x40`,
@@ -157,6 +162,44 @@ emulator-modeled behaviour, not an ARM architectural guarantee, and remains
 `HARDWARE_UNVERIFIED`.  The warm-resume assembly is covered by emulator boot,
 not by a host test; the warm path touches only r0-r3, so r4-r11 of the
 interrupted context are preserved.
+
+### General warm reset
+
+When no continuation is published, the reset entry can return to the
+interrupted context itself. The decision (`warm_reset_context_valid()` in
+`src/reset.c`, called from `src/start.S`) is conservative:
+
+| Evidence | Required |
+| --- | --- |
+| Sentinel `0x34` | `0xB00710AD` (a previous boot of this ROM left DRAM) |
+| DRAM size cell `0x60` | 1 MiB .. 8 MiB |
+| `SPSR_svc` | ARM state, a valid ARM60 mode field |
+| Interrupted mode | not SVC |
+| Interrupted PC (`R14_svc`) | inside DRAM, at or above `0x200` |
+| SVC stack | inside DRAM, at or above `0x2000` |
+
+What is preserved: DRAM (never cleared on a warm path), all r0-r12 and the
+interrupted mode's banked registers, and the interrupted CPSR. What is reset
+by the entry: the `0x40` continuation cell and the CLIO status bits are
+consumed, and the CPU is left in the interrupted mode via `movs pc, lr`.
+Consecutive resets are handled by the PC bound: a second reset while the
+entry runs has an interrupted PC in the boot ROM (above DRAM), so it falls
+back to the cold path instead of looping. A media change during the reset is
+not cleared: the DIPIR latches belong to the OS handler that the resumed
+context returns to.
+
+SVC is deliberately excluded. The emulator models the reset like an
+exception entry into SVC: it stores the interrupted PC in `R14_svc` (Opera
+`opera_arm_soft_reset()`), destroying the interrupted SVC code's own LR.
+Only the published-continuation path is safe there because it returns to a
+known point that saved its LR. Resuming a non-SVC context is safe because the
+SVC bank it overwrites is not part of that context.
+
+The assembly path is verified by emulator boot, and the classifier by
+`tests/host/test_dipir.c`. A synthetic reset from a resident service was
+used to exercise the general path: with SVC accepted temporarily it resumed
+(one OS boot), while with SVC rejected the ROM cold-booted repeatedly (25
+boots in 2500 frames) under 5DO `--opera-soft-reset`.
 
 ### Reset and abandoned transfers
 
@@ -291,15 +334,17 @@ choice, not evidence of secure boot.
 * The disc OS starts but crashes during early folio startup on 5DO; see
   `STATUS.md`.
 * Runtime disc re-entry is not implemented.
-* General warm reset is not implemented.  The DIPIR media-access resume is
-  implemented for XBUS media-access acknowledgements; a pending disc swap
-  still does not continue the running game.
+* General warm reset resumes only a non-SVC interrupted context; a reset
+  taken in SVC still takes the cold path (its LR is destroyed by the reset
+  mechanism; see section 3).  The DIPIR media-access continuation remains the
+  only SVC resume.  A pending disc swap still does not continue the running
+  game.
 * Old-misc resident replacement at `0xC000` is not implemented.
 * Splash artwork from the disc is not displayed (the OSS logo is used).
 * A CLIO-DIPIR reset with a published continuation at `0x40` resumes that
-  continuation (see the media-access section); any other warm reset has no
-  continuation and takes the cold path.  A pending disc swap does not continue
-  the running game.
+  continuation; a reset with a surviving non-SVC context resumes the context
+  (see the warm-reset section); anything else takes the cold path.  A pending
+  disc swap does not continue the running game.
 * Old-misc discs are not supported (the 0xC000 resident replacement is
   absent).
 

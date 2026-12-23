@@ -12,6 +12,7 @@
 #include "log.h"
 #include "util.h"
 #include "xbus.h"
+#include "dipir.h"
 #include "disc.h"
 #include "loader.h"
 #include "display.h"
@@ -142,7 +143,11 @@ int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
      * have overwritten it; this is a best-effort diagnostic, never ABI
      * state. */
     uint32_t lr = slot[0];
+    struct dipir_latches latches;
+    uint32_t dipir1 = REG32(XBUS_DIPIR1);
+    uint32_t dipir2 = REG32(XBUS_DIPIR2);
 
+    dipir_decode(dipir1, dipir2, &latches);
     slot[1]++;
     dipir_unlock(lock);
 
@@ -163,9 +168,21 @@ int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
         log_hex(lr);
         log_str(" poll=");
         log_hex(REG32(XBUS_POLL));
+        log_str(" dipir1=");
+        log_hex(dipir1);
+        log_str(" dipir2=");
+        log_hex(dipir2);
+        log_str(" current=");
+        log_dec(latches.current_count);
+        log_str(" before_reset=");
+        log_dec(latches.before_reset_count);
         log_str("\n");
     }
-    /* Runtime disc re-entry is not implemented yet. */
+    /* Runtime disc re-entry is not implemented: no caller, argument or
+     * return contract for entry 0 has ever been observed (docs/DIPIR.md).
+     * The latches are reported, never cleared or reset from here, and -1
+     * stays the only value compatible with the unknown contract and the
+     * OS's "unsupported" convention. */
     return -1;
 }
 

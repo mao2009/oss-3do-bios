@@ -14,6 +14,7 @@
 #include <sys/mman.h>
 
 #include "hw.h"
+#include "dipir.h"
 #include "xbus.h"
 #include "log.h"
 #include "mei_reply.h"
@@ -47,6 +48,10 @@ static uint32_t data_head, data_tail;
 static int data_announced; /* POLL_DATA_VALID has been asserted */
 static int data_held;      /* level-held after consumption on 5DO */
 static uint32_t media_bits; /* POLL_MEDIA / POLL_MEDIA_ACCESS */
+/* Media access still asserted by the drive: each POLL acknowledgement
+ * consumes one assertion and latches a DIPIR CURRENT record while it holds,
+ * exactly like the CLIO (latched before the write-one-to-clear update). */
+static uint32_t media_assertions;
 static uint8_t cmd_bytes[256];
 static uint32_t cmd_len;
 static uint8_t delayed[64];
@@ -95,6 +100,27 @@ static void update_poll(void)
     if (data_count() || data_held)
         v |= POLL_DATA_VALID;
     xb[REG_POLL_INDEX] = v;
+}
+
+/* Model the CLIO media-access latch: the first free field of DIPIR1 then
+ * DIPIR2 records CURRENT|device, and a device already recorded is not
+ * recorded twice (opera_clio_xbus_media_access). */
+static void latch_media(uint32_t unit)
+{
+    uint32_t *d1 = (uint32_t *)&xb[(XBUS_DIPIR1 - PAGE_BASE) / 4];
+    uint32_t *d2 = (uint32_t *)&xb[(XBUS_DIPIR2 - PAGE_BASE) / 4];
+    uint32_t record = DIPIR_CURRENT | (unit & DIPIR_DEVICE_MASK);
+
+    if ((*d1 & DIPIR_CURRENT) &&
+        ((*d1 & DIPIR_DEVICE_MASK) == (unit & DIPIR_DEVICE_MASK)))
+        return;
+    if ((*d2 & DIPIR_CURRENT) &&
+        ((*d2 & DIPIR_DEVICE_MASK) == (unit & DIPIR_DEVICE_MASK)))
+        return;
+    if (!(*d1 & DIPIR_CURRENT))
+        *d1 = record;
+    else if (!(*d2 & DIPIR_CURRENT))
+        *d2 = record;
 }
 
 static void status_push(uint8_t b)
@@ -305,8 +331,13 @@ static void fake_write(uintptr_t addr, uint32_t v)
     mmio_writes++;
     switch (off) {
     case 0x140: /* POLL: write one to acknowledge media access */
-        if (v & POLL_MEDIA_ACCESS)
+        if (v & POLL_MEDIA_ACCESS) {
+            if (media_assertions) {
+                media_assertions--;
+                latch_media(0); /* MEI unit 0 is the selected unit */
+            }
             media_bits &= ~(POLL_MEDIA | POLL_MEDIA_ACCESS);
+        }
         if (v & POLL_RESET) {
             status_head = status_tail = 0;
             data_head = data_tail = 0;
@@ -394,6 +425,7 @@ static void fake_reset(void)
     data_head = data_tail = 0;
     data_announced = data_held = 0;
     media_bits = 0;
+    media_assertions = 0;
     cmd_len = 0;
     delayed_active = 0;
     delayed_len = delayed_after = 0;
@@ -828,6 +860,23 @@ static void test_media_ack_clears_dipir(void)
     fake_reset();
     CHECK(xbus_attach() == 0);
     CHECK(dipir_reset_calls == 0);
+}
+
+/* A drive may keep media access asserted through an acknowledgement, so the
+ * acknowledgement after the first CLIO reset latches DIPIR again.  The
+ * driver must clear that second latch with a bounded second reset instead of
+ * declaring the whole bus failed. */
+static void test_media_ack_relatch_is_cleared(void)
+{
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    media_assertions = 2;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(dipir_reset_calls == 2);
+    CHECK(!dipir_current_pending(xb[(XBUS_DIPIR1 - PAGE_BASE) / 4],
+                                 xb[(XBUS_DIPIR2 - PAGE_BASE) / 4]));
 }
 
 /* ---- sector-read tests ----------------------------------------------- */
@@ -1656,6 +1705,7 @@ int main(void)
     test_media_change();
     test_attach_drain_limit();
     test_media_ack_clears_dipir();
+    test_media_ack_relatch_is_cleared();
 
     /* Sector data / state model */
     test_sector_read_and_level_held_data();

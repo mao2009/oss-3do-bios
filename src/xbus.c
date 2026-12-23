@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "xbus.h"
+#include "dipir.h"
 #include "mei_reply.h"
 #include "hw.h"
 #include "log.h"
@@ -460,42 +461,58 @@ static int xbus_reset_locked(void)
  * also resets the XBUS interface, so unit selection and FIFO framing are
  * re-established afterwards rather than assumed.
  *
+ * Each acknowledgement is itself a POLL write and can latch media access
+ * again while the drive still asserts it, so the reset/acknowledge round is
+ * bounded (XBUS_DIPIR_ACK_ATTEMPTS) and followed by one final reset that is
+ * not acknowledged again.  A latch that survives even that is reported as a
+ * failed framing state: the next FIFO access would abort.
+ *
  * This runs for every media-access acknowledgement (attach and recovery), not
  * only the first boot.
  */
+#define XBUS_DIPIR_ACK_ATTEMPTS 2u
 static void xbus_media_ack_locked(void)
 {
     uint32_t dipir1;
     uint32_t dipir2;
+    uint32_t attempt;
 
     XBUS_WRITE32(XBUS_POLL, POLL_MEDIA_ACCESS);
-    if ((XBUS_READ32(XBUS_DIPIR1) & XBUS_DIPIR_CURRENT) ||
-        (XBUS_READ32(XBUS_DIPIR2) & XBUS_DIPIR_CURRENT)) {
+    dipir1 = XBUS_READ32(XBUS_DIPIR1);
+    dipir2 = XBUS_READ32(XBUS_DIPIR2);
+    if (!dipir_current_pending(dipir1, dipir2))
+        return;                    /* clean path: no CLIO reset */
+
+    xbus_sync = XBUS_SYNC_NEEDED;
+    for (attempt = 0; attempt < XBUS_DIPIR_ACK_ATTEMPTS; attempt++) {
         xbus_dipir_reset();
         /* The CLIO reset may have cleared the unit selection and the FIFOs;
          * MEI unit 0 is the only unit this ROM uses. */
         XBUS_WRITE32(XBUS_SEL, 0);
         XBUS_WRITE32(XBUS_POLL, POLL_MEDIA_ACCESS);
-        xbus_sync = XBUS_SYNC_NEEDED;
-        /* The second acknowledgement is itself a POLL write and can latch
-         * media access again.  Verify once; do not reset in a loop.  A still
-         * current latch would make the next FIFO access abort, so fail the
-         * framing state instead of pretending the path is usable. */
         dipir1 = XBUS_READ32(XBUS_DIPIR1);
         dipir2 = XBUS_READ32(XBUS_DIPIR2);
-        if ((dipir1 & XBUS_DIPIR_CURRENT) ||
-            (dipir2 & XBUS_DIPIR_CURRENT)) {
-            log_str("xbus: DIPIR still current after reset ");
-            log_hex(dipir1);
-            log_str(" ");
-            log_hex(dipir2);
-            log_str("\n");
-            xbus_sync = XBUS_SYNC_FAILED;
-        }
-        /* No transfer state is changed here: an outstanding transfer stays
-         * unproven (strict read required), while an idle path stays idle -
-         * the CLIO reset cannot make a completed transfer incomplete. */
+        if (!dipir_current_pending(dipir1, dipir2))
+            return;
     }
+
+    /* The last acknowledgement may have re-latched media access.  Clear it
+     * once more without acknowledging, then verify. */
+    xbus_dipir_reset();
+    XBUS_WRITE32(XBUS_SEL, 0);
+    dipir1 = XBUS_READ32(XBUS_DIPIR1);
+    dipir2 = XBUS_READ32(XBUS_DIPIR2);
+    if (dipir_current_pending(dipir1, dipir2)) {
+        log_str("xbus: DIPIR still current after reset ");
+        log_hex(dipir1);
+        log_str(" ");
+        log_hex(dipir2);
+        log_str("\n");
+        xbus_sync = XBUS_SYNC_FAILED;
+    }
+    /* No transfer state is changed here: an outstanding transfer stays
+     * unproven (strict read required), while an idle path stays idle -
+     * the CLIO reset cannot make a completed transfer incomplete. */
 }
 
 /*
@@ -790,8 +807,8 @@ int xbus_attach(void)
     }
     /* The resync only proves the status FIFO.  A DIPIR CURRENT latch that
      * survived the reset still makes the next FIFO access abort. */
-    if ((XBUS_READ32(XBUS_DIPIR1) & XBUS_DIPIR_CURRENT) ||
-        (XBUS_READ32(XBUS_DIPIR2) & XBUS_DIPIR_CURRENT))
+    if (dipir_current_pending(XBUS_READ32(XBUS_DIPIR1),
+                              XBUS_READ32(XBUS_DIPIR2)))
         xbus_sync = XBUS_SYNC_FAILED;
 
 out:

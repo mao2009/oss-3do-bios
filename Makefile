@@ -45,6 +45,7 @@ TEST_BIN := $(BUILD)/test_disc_parse
 TEST_BIN2 := $(BUILD)/test_mei_reply
 TEST_BIN3 := $(BUILD)/test_loader
 TEST_BIN4 := $(BUILD)/test_xbus
+TEST_BIN5 := $(BUILD)/test_dipir
 
 $(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/util.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
@@ -61,9 +62,15 @@ $(TEST_BIN3): tests/host/test_loader.c src/loader.c src/loader.h src/hw.h src/xb
 
 # The XBUS driver is firmware code; the test maps a fake MMIO page and
 # includes src/xbus.c with the MMIO accessors overridden.
-$(TEST_BIN4): tests/host/test_xbus.c src/xbus.c src/xbus.h src/mei_reply.c src/mei_reply.h src/hw.h src/log.h | $(BUILD)
+$(TEST_BIN4): tests/host/test_xbus.c src/xbus.c src/xbus.h src/mei_reply.c src/mei_reply.h src/hw.h src/log.h src/dipir.c src/dipir.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
-	    tests/host/test_xbus.c src/mei_reply.c -o $@
+	    tests/host/test_xbus.c src/mei_reply.c src/dipir.c -o $@
+
+# The DIPIR decoder and warm-reset classifier are pure functions shared with
+# the firmware and the reset entry.
+$(TEST_BIN5): tests/host/test_dipir.c src/dipir.c src/dipir.h | $(BUILD)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
+	    tests/host/test_dipir.c src/dipir.c -o $@
 
 test: test-host test-rom test-privacy test-biosdevkit-gate test-biosdevkit
 test-sanitize: | $(BUILD)
@@ -81,17 +88,22 @@ test-sanitize: | $(BUILD)
 	    tests/host/test_loader.c src/loader.c -o $(BUILD)/test_loader_san
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
-	    tests/host/test_xbus.c src/mei_reply.c -o $(BUILD)/test_xbus_san
+	    tests/host/test_xbus.c src/mei_reply.c src/dipir.c -o $(BUILD)/test_xbus_san
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
+	    -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    tests/host/test_dipir.c src/dipir.c -o $(BUILD)/test_dipir_san
 	./$(BUILD)/test_san
 	./$(BUILD)/test_mei_san
 	./$(BUILD)/test_loader_san
 	./$(BUILD)/test_xbus_san
+	./$(BUILD)/test_dipir_san
 	./$(BUILD)/fuzz_san
 
-test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus
+test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus $(TEST_BIN5)
 	./$(TEST_BIN)
 	./$(TEST_BIN2)
 	./$(TEST_BIN3)
+	./$(TEST_BIN5)
 
 test-xbus: $(TEST_BIN4)
 	./$(TEST_BIN4)
