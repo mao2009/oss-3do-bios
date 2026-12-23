@@ -92,6 +92,24 @@ status byte followed in a bounded idle window, and the sector does not
 contradict the requested address. The staged sector is copied to the caller
 only then, so a failed read leaves the destination untouched.
 
+### Media access, DIPIR and warm resume
+
+Acknowledging media access (`POLL_MEDIA_ACCESS`) can latch the CLIO DIPIR
+CURRENT bit for the selected unit; while it is set, CLIO aborts FIFO accesses
+to that unit (the first command byte raises a data abort).  Every
+acknowledgement path (attach and recovery) therefore clears the latch with
+the CLIO reset (`CSTAT = 0x30`: soft reset | clear DIPIR), re-selects MEI
+unit 0 and re-establishes FIFO framing afterwards.
+
+The CLIO reset asserts the ARM reset input but keeps DRAM and the interrupted
+context.  `xbus_dipir_reset()` publishes its continuation at boot cell `0x40`
+and the reset entry resumes it when boot cell `0x34` holds `0xB00710AD`, the
+CSTAT DIPIR reset reason bit (`0x40`) is set, the continuation lies inside the
+boot ROM and `SPSR_svc` describes a supervisor context.  The continuation
+clears the cell, writes `CSTAT = 0x20` (clear the reset reason) and returns
+with `movs pc, lr`, restoring CPSR from `SPSR_svc`.  DRAM is never cleared on
+this path.  Only SVC context is supported.
+
 ### Reset and abandoned transfers
 
 `POLL_RESET` clears both FIFOs, but it does not stop the drive and there is
