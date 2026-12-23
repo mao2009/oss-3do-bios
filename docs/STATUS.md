@@ -1,9 +1,8 @@
 # Status and checkpoint
 
 Date: 2026-12-23 (round 6). ROM SHA-256:
-`eab46ec2d2765cdb1ec95c14424c640effc963af6566c41e494556c7a5c56343`
-(29,308 bytes used of 1 MiB, reproducible build: two clean builds produced the
-same hash).
+`7dd3dfe7fbf32b992d2eecd2dc6bbdfe7a36e0196c9ded1e8a87843063e0e403`
+(29,372 bytes used of 1 MiB, reproducible build).
 
 ## Verified
 
@@ -112,11 +111,12 @@ IRQ vector. This is a corrupted OS data structure, not a CD data path failure.
 | R-33/R-34 disc range | track start, disc end and media validity are tracked; label probes, RomTag reads and component sector ranges are checked against the disc end; an unknown end is rejected instead of skipped; a new inquiry invalidates the previous media information |
 | R-35 drive status | the status byte is checked for disc information and TOC (error bit 0x10); a session-information error is logged |
 | R-36 resync | excess status bytes are drained in a bounded loop; no automatic device reset is issued |
-| R-38 AIF | the four header words must be ARM branches, RO/RW/ZI are overflow-checked against usable DRAM, and RO must cover the headers; verified against the AIF of a commercial disc OS kernel |
+| R-38 AIF | the four header words must be ARM branches, RO/RW/ZI are overflow-checked against usable DRAM, and RO must cover the headers; verified against the AIF of a commercial disc OS kernel; host test covers acceptance and one rejection per check |
 | R-39 RomTag probes | the duplicate `0` probe is removed; every probe is bounds-checked |
 | Documentation | `docs/BOOT.md` FIFO and disc-probe text updated to the actual implementation |
 | 5DO regression | the final ROM boots the disc OS and reaches GAME-A-DISC-01's opening scene (15,000 frames, captured frame) |
 | Quality gates | clean build, ISA check, 1 MiB ROM check, host tests, privacy check, ASan/UBSan, 200k fuzz, reproducible build: pass |
+| Independent review | separate reviewer session on the round-6 change set: 0 CRITICAL, 0 MAJOR, 1 MEDIUM, 2 MINOR, 0 MERGE_BLOCKER. The MEDIUM (no AIF host test) and both MINORs (mid-reply timeout residue, zero disc-end convention) were fixed and re-tested |
 
 Not done in round 6: dipir runtime re-entry, warm reset, disc-swap continuation,
 save/load/NVRAM, SectorECC, ROM file service, biosdevkit 3DO support. Input-driven

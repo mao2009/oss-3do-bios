@@ -232,6 +232,69 @@ static void test_disc_range(void)
     check(set.count == 0, "no component recorded with unknown disc end");
 }
 
+static void put_branch(uint8_t *h, uint32_t i)
+{
+    put_be32(h + i * 4, 0xEA000000u);
+}
+
+/* A synthetic AIF + 3DO header accepted by loader_validate_kernel, with one
+ * mutation per rejection check. */
+static void test_kernel_aif(void)
+{
+    const uint32_t k = 0x20000u;
+    uint8_t *h = (uint8_t *)(uintptr_t)k;
+    LoadSet set;
+    uint32_t i;
+
+    memset(&set, 0, sizeof(set));
+    set.count = 1;
+    set.ranges[0].dest = k;
+    set.ranges[0].size = 0x400;
+
+    memset(h, 0, 0x400);
+    for (i = 0; i < 4; i++)
+        put_branch(h, i);
+    put_be32(h + 0x10, 0xEF000011u);
+    put_be32(h + 0x14, 0x200u); /* RO */
+    put_be32(h + 0x18, 0x100u); /* RW */
+    put_be32(h + 0x1C, 0x100u); /* ZI */
+    h[0x94] = 23;
+    memcpy(h + 0xC0, "Test", 4);
+
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "valid AIF kernel accepted");
+
+    put_be32(h + 4, 0x10000000u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "non-branch AIF word rejected");
+    put_branch(h, 1);
+
+    put_be32(h + 0x10, 0xEF000012u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "missing SWI OS_Exit rejected");
+    put_be32(h + 0x10, 0xEF000011u);
+
+    put_be32(h + 0x14, 0x80u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "RO smaller than the headers rejected");
+    put_be32(h + 0x14, 0x200u);
+
+    put_be32(h + 0x14, 0xFFFFFFF0u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "overflowing RO rejected");
+    put_be32(h + 0x14, 0x200u);
+
+    put_be32(h + 0x1C, 0xFFFFFFF0u);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "overflowing ZI rejected");
+    put_be32(h + 0x1C, 0x100u);
+
+    /* Not covered by any loaded component. */
+    set.ranges[0].size = 0x80;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
+          "kernel outside the loaded components rejected");
+}
+
 int main(void)
 {
     void *p;
@@ -254,6 +317,7 @@ int main(void)
     test_invalid_count();
     test_cumulative_misc_os();
     test_disc_range();
+    test_kernel_aif();
 
     printf("loader tests: PASS\n");
     return 0;

@@ -58,8 +58,13 @@ static int drain_status(uint32_t opcode, uint32_t reply[4],
         /* Read exactly the protocol length; an empty FIFO in the middle is a
          * delayed reply, not the end of it. */
         for (count = 0; count < expected && count < 16; count++) {
-            if (wait_mask(POLL_STAT_VALID))
+            if (wait_mask(POLL_STAT_VALID)) {
+                /* The rest of a late reply would desync the next command:
+                 * drain a bounded residue before reporting the timeout. */
+                for (i = 0; i < 16 && (REG32(XBUS_POLL) & POLL_STAT_VALID); i++)
+                    (void)REG32(XBUS_CMDSTAT);
                 return -2;
+            }
             bytes[count] = (uint8_t)(REG32(XBUS_CMDSTAT) & 0xFFu);
         }
         len = count;

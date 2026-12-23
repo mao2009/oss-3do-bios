@@ -43,7 +43,7 @@ int disc_range_ok(uint32_t first, uint32_t count)
 {
     uint32_t end;
 
-    if (!disc_media_valid || count == 0)
+    if (!disc_media_valid || count == 0 || disc_end_block == 0)
         return 0;
     if (first > disc_end_block)
         return 0;
