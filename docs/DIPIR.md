@@ -430,33 +430,7 @@ ROM input follows `vector[0]` to `0x03004be4`; the entry source is displayed
 but the two paths disagree about what "entry point" means.  `tools/` is owned
 by another task in this round, so this is reported, not edited.
 
-## 13. Round 16: runtime entry 0 and warm reset
-
-No new caller evidence appeared, so the entry-0 ABI is still not invented.
-What changed is what the stub can safely report and what was fixed around it:
-
-* Entry 0 now decodes both DIPIR registers through `dipir_decode()`
-  (`src/dipir.c`) and logs, outside FIQ only, the CURRENT and BEFORE_RESET
-  field counts in addition to the arguments, return address and POLL word.
-  It still returns `-1` and never writes CLIO, DIPIR or the `0x40` cell.
-  The latch decode is host-tested by `tests/host/test_dipir.c`.
-* The XBUS media acknowledgement now tolerates a re-latched CURRENT field.
-  The acknowledgement after the first CLIO reset is itself a POLL write and
-  can latch media access again while the drive asserts it; a bounded second
-  reset clears it, followed by a final reset without another
-  acknowledgement. The host test `test_media_ack_relatch_is_cleared()` fails
-  against the previous single-reset code and passes now.
-* A general warm reset can resume a non-SVC interrupted context (section 3
-  of `docs/BOOT.md`). SVC stays continuation-only because the emulator's
-  reset stores the interrupted PC in `R14_svc`, destroying that context's
-  LR. This is the remaining blocker for a game-driven warm reset, not an ABI
-  guess: without a caller-visible way to resume SVC, runtime disc re-entry
-  still cannot be claimed.
-
-Still unknown and unchanged: who calls entry 0, with which arguments and
-stack, whether it returns, and what it should do about the latches.
-
-## 14. References
+## 13. References
 
 * `src/resident.S` - table and stubs.
 * `src/main.c` - `rom_dipir_entry`, `rom_disc_os_version`.

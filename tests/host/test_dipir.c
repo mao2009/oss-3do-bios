@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Host tests for the DIPIR latch decoder and the warm-reset classifier.
+/* Host tests for the DIPIR latch decoder and the DIPIR latch decoder.
  *
  * Both are pure functions shared by the firmware (src/xbus.c, src/main.c and
  * the reset entry in src/start.S) and this test, so no MMIO model is needed.
