@@ -111,7 +111,8 @@ These are distinct properties and only the first two are provided:
 | Property | Status |
 | --- | --- |
 | Transfer framing (opcode, status position, error bit, bounded idle window) | guaranteed by the driver and host-tested |
-| Transfer byte count for a completed reply | guaranteed: exactly one sector is consumed, and a missing status reply or extra bytes fail the transfer |
+| Status-reply byte count / framing | guaranteed: the expected status reply is consumed by protocol length, and an extra status byte is an over-response (FAIL) |
+| Data-phase byte count | **not guaranteed**: the driver issues 2048 FIFO reads, but with level-held `POLL_DATA_VALID` it cannot prove the drive supplied 2048 real bytes. A short phase filled to length is indistinguishable (see row below) |
 | Data content integrity | **not guaranteed**: the cooked stream carries no checksum |
 | EDC/ECC verification | **unavailable**: the MEI READ stream is cooked user data (no sync, header, EDC or ECC) |
 | Emulator POLL model | 5DO level-holds `POLL_DATA_VALID` after consumption; RePlay3DO has a different READ/FIFO behaviour (see `REPLAY3DO-HANDOFF.md`). A model difference is not a driver guarantee. |

@@ -1,7 +1,8 @@
 # Provenance and licensing
 
-The project is MIT licensed (`LICENSE`, Copyright (c) 2026 mao2009). This
-record states where each part came from. It is not a legal opinion.
+The project is MIT licensed (`LICENSE`, Copyright (c) 2026 loach — holder name
+contested; see Open questions). This record states where each part came from.
+It is not a legal opinion.
 
 ## Code
 
@@ -42,8 +43,9 @@ branding); see `SPLASH.md`.
 
 * The 3DO name and its compatibility implications are an Owner/legal
   question, not resolved by this document.
-* `LICENSE` says "Copyright (c) 2026 loach" while this document, the logo
-  asset and `README.md` name `mao2009`.  Which holder is correct is an Owner
-  decision; no holder is changed by guesswork here.
+* `LICENSE` says "Copyright (c) 2026 loach" while this document and the logo
+  asset name `mao2009` (README.md carries no copyright-holder line).  Which
+  holder is correct is an Owner decision; no holder is changed by guesswork
+  here.
 * RePlay3DO's own license is an Owner decision tracked in that project; this
   document does not change it.

@@ -54,6 +54,12 @@ def require_sequence(name, lines, sequence):
             FAILURES.append(f"{name}: missing or reordered: {want}")
             return
 
+def require_adjacent(name, lines, pair):
+    for i in range(len(lines) - 1):
+        if lines[i] == pair[0] and lines[i + 1] == pair[1]:
+            return
+    FAILURES.append(f"{name}: missing adjacent pair: {pair[0]} / {pair[1]}")
+
 
 def require_count(name, lines, needle, minimum):
     count = sum(1 for line in lines if needle in line)
@@ -98,6 +104,15 @@ def main():
     require_sequence("warm: SVC context", warm,
                      ["ldr r3, =0x48", "ldr r3, [r3]", "and r3, r3, #0x1F",
                       "cmp r3, #0x13", "bne .Lcold_boot"])
+    reset = normalize(block(raw, "xbus_dipir_reset:", "xbus_dipir_resume:"))
+    require_count("warm: continuation loaded", warm, "mov r12, r1", 1)
+    require_count("warm: stack captured", warm, "mov r2, sp", 1)
+    require_count("warm: publisher r3 cleared", reset, "mov r3, #0", 1)
+    require_count("warm: publisher branch", reset, "str r1, [r0]", 1)
+    require_adjacent("resume: reset gating", resume,
+                     ["cmp r3, #0", "beq 2f"])
+    require_adjacent("resume: pop return", resume,
+                     ["beq 2f", "pop {r0}"])
     # A reset does not define SPSR; the warm path must not read it.
     if any("spsr" in line for line in warm):
         FAILURES.append("warm: reads SPSR (a reset does not define it)")
@@ -105,6 +120,8 @@ def main():
     require_sequence("warm: consume one-shot", warm,
                      ["ldr r0, =0x40", "mov r1, #0", "str r1, [r0]",
                       "mov r3, #1", "mov pc, r12"])
+    require_count("warm: r12 loaded", warm, "mov r12, r1", 1)
+    require_count("warm: sp captured", warm, "mov r2, sp", 1)
     require_count("warm: rejection branches", warm, ".Lcold_boot", 12)
 
     # The cold path must never leave stale resume information behind.
@@ -127,7 +144,6 @@ def main():
                       "str r2, [r1, #4]", "mov pc, r0"])
 
     # The publisher records the context before asserting the CLIO reset.
-    reset = normalize(block(raw, "xbus_dipir_reset:", "xbus_dipir_resume:"))
     require_sequence("reset: publish context", reset,
                      ["ldr r0, =0x40", "str r1, [r0]", "ldr r0, =0x44",
                       "str lr, [r0]", "mrs r1, cpsr", "ldr r0, =0x48",

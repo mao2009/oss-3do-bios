@@ -926,7 +926,7 @@ static void test_media_ack_relatch_bounded(void)
 {
     fake_reset();
     media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
-    media_assertions = 3;
+    media_assertions = 4;
     media_latch_shift = 16;
     update_poll();
     CHECK(xbus_attach() == 0);
