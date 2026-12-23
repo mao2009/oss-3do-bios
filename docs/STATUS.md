@@ -111,7 +111,7 @@ IRQ vector. This is a corrupted OS data structure, not a CD data path failure.
 | R-33/R-34 disc range | track start, disc end and media validity are tracked; label probes, RomTag reads and component sector ranges are checked against the disc end; an unknown end is rejected instead of skipped; a new inquiry invalidates the previous media information |
 | R-35 drive status | the status byte is checked for disc information and TOC (error bit 0x10); a session-information error is logged |
 | R-36 resync | excess status bytes are drained in a bounded loop; no automatic device reset is issued |
-| R-38 AIF | the four header words must be ARM branches, RO/RW/ZI are overflow-checked against usable DRAM, and RO must cover the headers; verified against the AIF of a commercial disc OS kernel; host test covers acceptance and one rejection per check |
+| R-38 AIF | the four header words must be ARM branches, RO/RW/ZI are overflow-checked against usable DRAM, and RO must cover the headers; verified against the AIF of a commercial disc OS kernel; host test covers acceptance plus the non-branch word, SWI word, short RO, RO/ZI overflow and out-of-component rejections (the address, alignment, 3DO header and name checks are exercised by emulator boot only) |
 | R-39 RomTag probes | the duplicate `0` probe is removed; every probe is bounds-checked |
 | Documentation | `docs/BOOT.md` FIFO and disc-probe text updated to the actual implementation |
 | 5DO regression | the final ROM boots the disc OS and reaches GAME-A-DISC-01's opening scene (15,000 frames, captured frame) |
