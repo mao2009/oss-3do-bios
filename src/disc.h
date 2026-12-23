@@ -4,20 +4,10 @@
 #define OSS3DO_DISC_H
 
 #include <stdint.h>
+#include "disc_parse.h"
 
-#define DISC_LABEL_SIZE 132u
+#define DISC_LABEL_SIZE DISC_LABEL_BYTES
 #define DISC_BLOCK_SIZE 2048u
-
-typedef struct {
-    uint8_t  subsystem;
-    uint8_t  type;
-    uint8_t  version;
-    uint8_t  revision;
-    uint8_t  flags;
-    uint8_t  type_specific;
-    uint32_t offset; /* sectors relative to the RomTag block */
-    uint32_t size;   /* bytes, includes the trailing signature */
-} RomTag;
 
 /* Poll the drive until it reports ready.  Returns 0 on success. */
 int disc_wait_ready(void);

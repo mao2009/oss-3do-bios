@@ -26,8 +26,8 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
 
 /* Last non-zero reply byte: the MEI drive status byte is the final
  * significant byte of a tagged reply, followed by zero padding. */
-static inline uint32_t xbus_reply_last_nonzero(const uint32_t reply[4],
-                                               uint32_t len)
+static inline uint32_t xbus_reply_last_nonzero(
+    const volatile uint32_t reply[4], uint32_t len)
 {
     uint32_t i;
     for (i = len; i > 0; i--) {

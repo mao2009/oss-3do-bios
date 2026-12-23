@@ -33,8 +33,31 @@ rsa_check:
 gen_rsa_check:
     mov     r0, #1
     mov     pc, lr
+@ QueryROMSysInfo(tag, info, size) -> scalar in r0.
+@ Leaf implementation: no stack use, as dipir runs on the caller's stack.
 query_sysinfo:
-    ldr     pc, =rom_query_sysinfo
+    ldr     r3, =0x00010001
+    cmp     r0, r3
+    bne     1f
+    mov     r3, #0x38
+    ldr     r0, [r3]
+    cmp     r0, #0
+    moveq   r0, #50
+    movne   r0, #60
+    mov     pc, lr
+1:
+    ldr     r3, =0x00020004
+    cmp     r0, r3
+    bne     2f
+    mov     r3, #0x38
+    ldr     r3, [r3]
+    cmp     r3, #0
+    ldreq   r0, =0x00010101
+    ldrne   r0, =0x00020202
+    mov     pc, lr
+2:
+    mvn     r0, #1                @ -2, unsupported
+    mov     pc, lr
 set_sysinfo:
     mvn     r0, #1                @ -2
     mov     pc, lr

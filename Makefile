@@ -32,6 +32,18 @@ SOBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CSRC)) $(BUILD)/start.o $(BUILD)/resid
 
 all: $(TARGET).bin $(TARGET).sha256
 
+# Host-side unit tests (no cross toolchain needed).
+HOSTCC ?= cc
+TEST_BIN := $(BUILD)/test_disc_parse
+
+$(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/util.h | $(BUILD)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
+	    tests/host/test_disc_parse.c src/disc_parse.c -o $@
+
+test: $(TEST_BIN)
+	./$(TEST_BIN)
+	python3 tools/check_rom.py $(TARGET).bin
+
 $(BUILD):
 	mkdir -p $(BUILD)
 
@@ -68,4 +80,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean
+.PHONY: all size disasm clean test

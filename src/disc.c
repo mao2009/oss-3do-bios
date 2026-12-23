@@ -115,17 +115,6 @@ int disc_track_start(uint32_t *first_block)
     return 0;
 }
 
-static int label_valid(const uint8_t *b)
-{
-    int i;
-    if (b[0] != 1)
-        return 0;
-    for (i = 1; i <= 5; i++)
-        if (b[i] != 0x5A)
-            return 0;
-    return 1;
-}
-
 int disc_find_label(uint32_t first_block, uint8_t label[DISC_LABEL_SIZE],
                     uint32_t *label_block)
 {
@@ -140,7 +129,7 @@ int disc_find_label(uint32_t first_block, uint8_t label[DISC_LABEL_SIZE],
             log_str("\n");
             continue;
         }
-        if (label_valid(sector_buf)) {
+        if (disc_label_valid(sector_buf)) {
             mem_copy(label, sector_buf, DISC_LABEL_SIZE);
             *label_block = phys;
             log_kvhex("cd label block", phys);
@@ -153,40 +142,23 @@ int disc_find_label(uint32_t first_block, uint8_t label[DISC_LABEL_SIZE],
 int disc_read_romtags(uint32_t first_block, RomTag *tags, uint32_t max_tags,
                       uint32_t *count)
 {
-    uint32_t i, n = 0;
+    uint32_t i;
+    int n;
 
     if (xbus_read_block(first_block + 1, sector_buf) != 0) {
         log_str("cd: RomTag read failed\n");
         return -1;
     }
 
-    for (i = 0; i + 32 <= DISC_BLOCK_SIZE && n < max_tags; i += 32) {
-        const uint8_t *e = sector_buf + i;
-        if (e[0] == 0)
-            break;
-        tags[n].subsystem = e[0];
-        tags[n].type = e[1];
-        tags[n].version = e[2];
-        tags[n].revision = e[3];
-        tags[n].flags = e[4];
-        tags[n].type_specific = e[5];
-        tags[n].offset = be32(e + 8);
-        tags[n].size = be32(e + 12);
-        n++;
-    }
-    *count = n;
-
-    if (n == 0) {
-        log_str("cd: empty RomTag table\n");
+    n = romtag_parse(sector_buf, tags, max_tags);
+    if (n <= 0) {
+        log_str(n == 0 ? "cd: empty RomTag table\n"
+                       : "cd: unterminated RomTag table\n");
         return -1;
     }
-    /* The table must terminate inside the sector. */
-    if (i + 32 > DISC_BLOCK_SIZE) {
-        log_str("cd: unterminated RomTag table\n");
-        return -1;
-    }
+    *count = (uint32_t)n;
 
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < *count; i++) {
         log_str("tag ");
         log_hex(tags[i].subsystem);
         log_str(":");

@@ -86,28 +86,13 @@ static void halt(void)
 
 /* dipir services called by the disc OS. */
 
-int32_t rom_query_sysinfo(uint32_t tag, void *info, uint32_t info_size)
-{
-    uint32_t timing = BOOT_TIMING;
-
-    (void)info;
-    (void)info_size;
-    switch (tag) {
-    case 0x10001u: /* SYSINFO_TAG_FIELDFREQ */
-        return timing ? 50 : 60;
-    case 0x20004u: /* SYSINFO_TAG_GRAPHDISPSUPP */
-        return timing ? 0x00020202 : 0x00010101;
-    default:
-        return -2;
-    }
-}
-
 int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
     (void)a0;
     (void)a1;
     (void)a2;
     (void)a3;
+    REG32(0x70) = REG32(0x70) + 1;
     /* Runtime disc re-entry is not implemented yet. */
     return -1;
 }
@@ -115,6 +100,7 @@ int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 uint32_t rom_disc_os_version(void)
 {
     uint32_t kernel = BOOT_KERNEL_AIF;
+    REG32(0x78) = REG32(0x78) + 1;
     uint8_t version, revision;
 
     if (kernel < 0x00010000u)

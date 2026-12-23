@@ -5,6 +5,11 @@
 
 #define XBUS_TIMEOUT 4000000u
 
+/* Data FIFO access model detected from the first sector read:
+ * -1 unknown, 0 = one 32-bit access takes four FIFO bytes,
+ *  1 = one 32-bit access takes one FIFO byte. */
+static int fifo_one_byte = -1;
+
 /*
  * XBUS FIFO access notes
  * ----------------------
@@ -167,15 +172,27 @@ int xbus_read_block(uint32_t block, void *dst)
     }
 
     /* The drive announces the whole sector; drain it without re-polling.
-     * Read 512 words, then check whether data remains: if it does, each
-     * access produced one byte and the remaining bytes are drained one at a
-     * time. */
-    for (i = 0; i < XBUS_SECTOR_SIZE / 4; i++)
-        words[i] = REG32(XBUS_DATA);
-    if (REG32(XBUS_POLL) & POLL_DATA_VALID) {
+     * The first access decides whether a 32-bit read takes four FIFO bytes
+     * or one.  The first sector read by the boot ROM is the volume label,
+     * whose first byte is nonzero, so the two models are distinguishable. */
+    if (fifo_one_byte < 0) {
+        uint32_t first = REG32(XBUS_DATA);
+        if (first > 0xFFu) {
+            fifo_one_byte = 0;
+            words[0] = first;
+            for (i = 1; i < XBUS_SECTOR_SIZE / 4; i++)
+                words[i] = REG32(XBUS_DATA);
+        } else {
+            fifo_one_byte = 1;
+            bytes[0] = (uint8_t)first;
+            for (i = 1; i < XBUS_SECTOR_SIZE; i++)
+                bytes[i] = (uint8_t)(REG32(XBUS_DATA) & 0xFFu);
+        }
+    } else if (fifo_one_byte == 0) {
         for (i = 0; i < XBUS_SECTOR_SIZE / 4; i++)
-            bytes[i] = (uint8_t)(words[i] & 0xFFu);
-        for (i = XBUS_SECTOR_SIZE / 4; i < XBUS_SECTOR_SIZE; i++)
+            words[i] = REG32(XBUS_DATA);
+    } else {
+        for (i = 0; i < XBUS_SECTOR_SIZE; i++)
             bytes[i] = (uint8_t)(REG32(XBUS_DATA) & 0xFFu);
     }
 
