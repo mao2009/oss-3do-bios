@@ -1,0 +1,70 @@
+# oss-3do-bios build
+#
+# The ARM toolchain is expected as arm-none-eabi-* on PATH.  On this host a
+# user-local toolchain lives in ~/.local/arm-toolchain/usr/bin.
+
+TOOLCHAIN ?= $(HOME)/.local/arm-toolchain/usr/bin
+CROSS     ?= arm-none-eabi-
+CC        := $(TOOLCHAIN)/$(CROSS)gcc
+AS        := $(TOOLCHAIN)/$(CROSS)gcc
+OBJCOPY   := $(TOOLCHAIN)/$(CROSS)objcopy
+OBJDUMP   := $(TOOLCHAIN)/$(CROSS)objdump
+NM        := $(TOOLCHAIN)/$(CROSS)nm
+SIZE      := $(TOOLCHAIN)/$(CROSS)size
+
+BUILD     := build
+TARGET    := $(BUILD)/oss-3do-bios
+ROM_SIZE  := 1048576
+
+ARCHFLAGS := -march=armv4 -marm -mno-thumb-interwork -mbig-endian \
+             -mfloat-abi=soft -mno-unaligned-access
+
+CFLAGS    := $(ARCHFLAGS) -O2 -g -std=c11 -ffreestanding -fno-builtin \
+             -fno-pic -fno-stack-protector -fno-common -Wall -Wextra \
+             -Wno-unused-parameter -Wno-array-bounds -Isrc
+ASFLAGS   := $(ARCHFLAGS) -g -Isrc
+LDFLAGS   := -nostdlib -nostartfiles -Wl,-T,ld/rom.ld -Wl,--build-id=none \
+             -Wl,-Map,$(TARGET).map
+
+CSRC := $(wildcard src/*.c)
+SOBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CSRC)) $(BUILD)/start.o $(BUILD)/resident.o $(BUILD)/romtags.o
+
+all: $(TARGET).bin $(TARGET).sha256
+
+$(BUILD):
+	mkdir -p $(BUILD)
+
+$(BUILD)/%.o: src/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/start.o: src/start.S | $(BUILD)
+	$(AS) $(ASFLAGS) -c $< -o $@
+
+$(BUILD)/resident.o: src/resident.S | $(BUILD)
+	$(AS) $(ASFLAGS) -c $< -o $@
+
+$(BUILD)/romtags.o: src/romtags.S | $(BUILD)
+	$(AS) $(ASFLAGS) -c $< -o $@
+
+$(TARGET).elf: $(SOBJ) ld/rom.ld
+	$(CC) $(ARCHFLAGS) $(LDFLAGS) -o $@ $(SOBJ)
+
+$(TARGET).bin: $(TARGET).elf
+	$(OBJCOPY) -O binary $< $@.raw
+	@python3 tools/pad_rom.py $@.raw $@ $(ROM_SIZE)
+	@python3 tools/check_isa.py $(OBJDUMP) $<
+
+$(TARGET).sha256: $(TARGET).bin
+	sha256sum $< > $@
+	@cat $@
+
+size: $(TARGET).elf
+	$(SIZE) $<
+
+disasm: $(TARGET).elf
+	$(OBJDUMP) -d $<
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all size disasm clean

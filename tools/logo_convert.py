@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Convert the shared OSS BIOS branding logo to 3DO splash data.
+
+Source asset: oss-pce-cd-bios `assets/branding/logo-pce.png` (MIT, original
+Owner-provided branding).  The image is never modified; only derived data is
+written to `src/logo_data.c`.
+
+The PNG decoder is adapted from oss-pce-cd-bios `tools/logo_convert.py`
+(MIT License, Copyright (c) 2026 mao2009); only the parts needed for an
+indexed, non-interlaced PNG are kept.
+"""
+import argparse
+import hashlib
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SOURCE = Path(
+    "/home/loach/orca/workspaces/oss-pce-cd-bios/octopus/assets/branding/logo-pce.png")
+OUTPUT = ROOT / "src/logo_data.c"
+
+# Pinned provenance of the shared asset (see docs/SPLASH.md).
+EXPECTED_SHA256 = \
+    "14f6345580c3603589a77c5c6259b36100404451c6a2b1e4191912824d2fa581"
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+class LogoError(ValueError):
+    pass
+
+
+def _paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def _unfilter(raw, height, row_bytes, bpp):
+    rows, previous, offset = [], bytearray(row_bytes), 0
+    for _ in range(height):
+        kind = raw[offset]
+        current = bytearray(raw[offset + 1:offset + 1 + row_bytes])
+        offset += 1 + row_bytes
+        for i in range(row_bytes):
+            left = current[i - bpp] if i >= bpp else 0
+            up = previous[i]
+            upper_left = previous[i - bpp] if i >= bpp else 0
+            if kind == 1:
+                current[i] = (current[i] + left) & 0xFF
+            elif kind == 2:
+                current[i] = (current[i] + up) & 0xFF
+            elif kind == 3:
+                current[i] = (current[i] + ((left + up) >> 1)) & 0xFF
+            elif kind == 4:
+                current[i] = (current[i] + _paeth(left, up, upper_left)) & 0xFF
+            elif kind != 0:
+                raise LogoError(f"invalid PNG filter {kind}")
+        rows.append(bytes(current))
+        previous = current
+    return rows
+
+
+def decode_indexed_png(data):
+    if not data.startswith(PNG_SIGNATURE):
+        raise LogoError("not a PNG")
+    offset = len(PNG_SIGNATURE)
+    header = palette = None
+    idat = []
+    while offset < len(data):
+        length, kind = struct.unpack(">I4s", data[offset:offset + 8])
+        offset += 8
+        body = data[offset:offset + length]
+        crc = struct.unpack(">I", data[offset + length:offset + length + 4])[0]
+        offset += length + 4
+        if zlib.crc32(kind + body) & 0xFFFFFFFF != crc:
+            raise LogoError(f"bad CRC in {kind!r}")
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"PLTE":
+            palette = [tuple(body[i:i + 3]) for i in range(0, length, 3)]
+        elif kind == b"IDAT":
+            idat.append(body)
+        elif kind == b"IEND":
+            break
+    if header is None or palette is None:
+        raise LogoError("missing IHDR/PLTE")
+    width, height, depth, color_type, compression, filt, interlace = header
+    if color_type != 3 or depth != 4 or interlace != 0:
+        raise LogoError("expected indexed 4bpp non-interlaced PNG")
+    if compression != 0 or filt != 0:
+        raise LogoError("unsupported PNG compression/filter method")
+    row_bytes = (width * depth + 7) // 8
+    rows = _unfilter(zlib.decompress(b"".join(idat)), height, row_bytes, 1)
+    indices = []
+    for row in rows:
+        for x in range(width):
+            byte = row[x // 2]
+            indices.append((byte >> 4) if x % 2 == 0 else (byte & 0xF))
+    if max(indices) >= len(palette):
+        raise LogoError("pixel index outside palette")
+    return width, height, indices, palette
+
+
+def rgb555(r, g, b):
+    return ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
+    ap.add_argument("--check", action="store_true")
+    args = ap.parse_args()
+
+    data = args.source.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != EXPECTED_SHA256:
+        print(f"logo asset SHA-256 mismatch: {digest}", file=sys.stderr)
+        return 1
+
+    width, height, indices, palette = decode_indexed_png(data)
+    if width % 2 or height % 2:
+        raise LogoError("logo dimensions must be even for paired-line drawing")
+
+    used = sorted(set(indices))
+    if len(used) > 4:
+        raise LogoError("logo uses more than four colours")
+
+    # Pack 4bpp, two pixels per byte, row major.
+    packed = bytearray()
+    for y in range(height):
+        for x in range(0, width, 2):
+            packed.append((indices[y * width + x] << 4) |
+                          indices[y * width + x + 1])
+
+    lines = []
+    lines.append("/* Generated by tools/logo_convert.py - do not edit. */")
+    lines.append("/* Shared OSS BIOS branding logo, adapted from")
+    lines.append(" * oss-pce-cd-bios assets/branding/logo-pce.png")
+    lines.append(f" * (SHA-256 {EXPECTED_SHA256}),")
+    lines.append(" * MIT License, Copyright (c) 2026 mao2009. */")
+    lines.append('#include "logo_data.h"')
+    lines.append("")
+    lines.append(f"const uint32_t logo_width = {width};")
+    lines.append(f"const uint32_t logo_height = {height};")
+    lines.append("")
+    for k in range(4):
+        r, g, b = palette[used[k]] if k < len(used) else (0, 0, 0)
+        lines.append(f"/* palette {k}: rgb({r},{g},{b}) "
+                     f"rgb555=0x{rgb555(r, g, b):04x} */")
+    lines.append("const uint32_t logo_palette[4] = {")
+    values = []
+    for k in range(4):
+        r, g, b = palette[used[k]] if k < len(used) else (0, 0, 0)
+        values.append(f"0x{(r << 16) | (g << 8) | b:06x}")
+    lines.append("    " + ", ".join(values) + ",")
+    lines.append("};")
+    lines.append("")
+    lines.append(f"const uint8_t logo_pixels[{len(packed)}] = {{")
+    for i in range(0, len(packed), 16):
+        chunk = packed[i:i + 16]
+        lines.append("    " + " ".join(f"0x{b:02x}," for b in chunk))
+    lines.append("};")
+    lines.append("")
+
+    text = "\n".join(lines)
+    if args.check:
+        if not OUTPUT.exists() or OUTPUT.read_text() != text:
+            print("src/logo_data.c is stale", file=sys.stderr)
+            return 1
+        print("logo data up to date")
+        return 0
+    OUTPUT.write_text(text)
+    print(f"wrote {OUTPUT}: {width}x{height}, "
+          f"{len(packed)} packed bytes, {len(used)} colours")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

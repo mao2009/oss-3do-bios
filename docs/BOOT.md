@@ -1,0 +1,150 @@
+# Boot ROM design and contract
+
+This document describes what `oss-3do-bios` implements. It is written from
+public 3DO hardware documentation and black-box observation; see
+`PROVENANCE.md`.
+
+## 1. Reset and memory
+
+The ARM60 (ARMv3, big endian) resets at address 0 with the boot ROM aliased
+over low memory. The reset word jumps to the permanent ROM mapping at
+`0x03000000` before anything else, then:
+
+1. enters SVC mode with IRQ/FIQ masked,
+2. writes zero to DRAM scratch `0x3C`, which releases the ROM overlay,
+3. decodes DRAM size from MADAM `MSYS` (`0x03300004`):
+   `((1 << ((v >> 4) & 6)) >> 2) + ((1 << ((v >> 2) & 6)) >> 2)` MiB,
+4. clears DRAM `[0, 0x10000)`,
+5. installs banked stacks (FIQ/IRQ/ABT/UND below the top, SVC at the top),
+6. copies the resident dipir blob to `0x200`,
+7. publishes the boot cells.
+
+| Address | Meaning |
+| --- | --- |
+| `0x28` | kernel AIF address (placeholder `0x0301F000` until handoff) |
+| `0x2C` | RomTag table pointer (`0x03001000`) |
+| `0x30` | warm reset entry |
+| `0x34` | sentinel `0xB00710AD` |
+| `0x38` | timing family (0 NTSC, 1 PAL) |
+| `0x3C` | overlay release scratch |
+| `0x40` | pending resident reset continuation |
+| `0x60` | decoded DRAM size (private) |
+| `0x100` | `BootData` for the kernel: version, label pointer, permissions |
+| `0x120` | resident 132-byte volume label copy |
+| `0x200` | dipir service table |
+| `0x3000` | boot log (ASCII, debug) |
+
+## 2. Display and splash
+
+The startup VDL is at `DRAM_size + 0xB0000` and the framebuffer at
+`DRAM_size + 0xC0000`, 320x240 in 16 bpp paired-line (LRFORM) order. Pixel
+`(x,y)` is the halfword at `(y>>1)*640 + x*2 + (y&1)`; two vertically adjacent
+pixels share one 32-bit word so all drawing uses word stores (the ARM60 has
+no halfword transfers). Video DMA is enabled in the documented safe scanline
+window (`10 <= VCNT < 13`), `VSCTXEN` first and `CLUTXEN` on the next field.
+
+The splash is drawn before CD boot and stays on screen until the disc OS
+takes over. No artificial delay is inserted.
+
+## 3. CD-ROM transport (XBUS/MEI)
+
+MEI unit 0 is selected through the CLIO XBUS window at `0x03400400`.
+Commands are seven bytes written to `0x580`; replies are read from `0x580`
+and sector data from `0x5C0`.
+
+The ROM commands the drive with `0x82` (status), `0x02` (spin up), `0x8B`
+(disc info), `0x8D` (session info), `0x8C` (TOC) and `0x10` (read block).
+
+Two access-width behaviours are handled explicitly because emulators and
+hardware references differ: command bytes are written as 32-bit stores
+(one byte per store), and sector data is read as 32-bit words followed by a
+leftover check - if the FIFO still signals data, each read produced one byte
+and the remaining bytes are drained one at a time. This makes the same ROM
+work on both byte-wide and word-wide FIFO models.
+
+## 4. Disc discovery and OS selection
+
+1. Poll drive status until door closed, disc present and no error; spin up
+   if needed.
+2. Check disc shape (`DiscId`, first track 1, no multisession, track 1 is
+   digital data without audio preemphasis or four-channel flags).
+3. Derive the first physical frame from track 1's TOC MSF
+   (`minute*4500 + second*75 + frame`).
+4. Probe for a valid volume label at `first + 0`, `+225`, `+0`, `+33011`.
+5. Read the RomTag table from the next sector (32-byte entries, zero
+   subsystem terminates).
+6. Select the disc OS (`subsystem 0x0F`, type `0x07`), modern misc
+   (`0x10`, or old misc `0x0F`), optional splash (`0x14`) and permissions
+   (`0x17`).
+
+Tag offsets are sectors relative to the RomTag block.
+
+## 5. Component loading
+
+Each component is read into staging at `0xA0000` with sector-rounded reads,
+then parsed as an 8-byte prelude followed by word-aligned records:
+
+```
+u32 destination, u32 byte_size, byte payload[byte_size]
+... more records ...
+u32 zero_destination
+```
+
+Every header, payload and the terminator must fit inside the declared
+component length. Destinations must be word aligned, inside
+`[0x10000, DRAM_top)`, must not overlap staging or an earlier component, and
+at most eight components are retained. Gaps between components are cleared
+in ascending address order before handoff.
+
+The first record of the OS list is the kernel. Its 3DO header follows the
+128-byte AIF header; the major version at AIF `+0x94` selects the handoff
+ABI.
+
+## 6. Kernel handoff
+
+| Kernel major version | `r6` | `r7` | `r8` |
+| --- | --- | --- | --- |
+| < 24 | `0x100` | pointer to the resident label | misc component address |
+| >= 24 | `0x101` | pointer to `BootData` | misc component address |
+
+Before the jump the ROM publishes the kernel at `[0x28]`, clears CLIO
+interrupt enables and pending bits, restores the saved timer slack and
+ADBIO (`saved | 0x40`), sets the SVC stack to `DRAM_top - 16`, and jumps to
+the start of the kernel AIF image.
+
+## 7. Dipir services at 0x200
+
+The 11-word table is part of the resident blob:
+
+| Offset | Service | Current behaviour |
+| --- | --- | --- |
+| `+00` | dipir entry | returns -1 (runtime disc re-entry not implemented) |
+| `+04` | RSACheck | 1 (no signature verification) |
+| `+08` | GenRSACheck | 1 |
+| `+0C` | QueryROMSysInfo | timing queries `0x10001`, `0x20004`; else -2 |
+| `+10` | SetROMSysInfo | -2 |
+| `+14` | SectorECC | 0 |
+| `+18` | entry count | 11 |
+| `+1C` | OpenRomFile | NULL |
+| `+20` | ReadRomFile | 0 |
+| `+24` | CloseRomFile | 0 |
+| `+28` | Disc OS version | `(major << 8) | revision` from the kernel header |
+
+## 8. RomTag table at 0x03001000
+
+Two records are published, matching the documented boot ROM contract:
+
+| Subsystem | Type | Offset (relative) | Size | Extra |
+| --- | --- | --- | --- | --- |
+| `0x10` | `0x20` (ROM_DIPIR) | resident blob | resident size | DRAM destination `0x200` |
+| `0x10` | `0x31` (ROM_KERNEL_CD) | `0x1E000` (`0x1F000` absolute) | `0x100` | placeholder header |
+
+A zero subsystem terminates the table.
+
+## 9. Known gaps
+
+* The disc OS starts but crashes during early folio startup on 5DO; see
+  `STATUS.md`.
+* Runtime disc re-entry / warm reset is not implemented.
+* Old-misc resident replacement at `0xC000` is not implemented.
+* Splash artwork from the disc is not displayed (the OSS logo is used).

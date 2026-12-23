@@ -1,0 +1,260 @@
+/* oss-3do-bios boot flow.
+ *
+ * Responsibilities kept deliberately narrow: initialize the machine just
+ * enough to read the CD, load the disc operating system described by the
+ * volume label's RomTag table, publish the dipir service contract at DRAM
+ * 0x200 and transfer control to the disc OS kernel.  The disc OS owns the
+ * filesystem, devices and the game launch; the boot ROM does not provide an
+ * operating system of its own.
+ */
+#include "hw.h"
+#include "log.h"
+#include "util.h"
+#include "xbus.h"
+#include "disc.h"
+#include "loader.h"
+#include "display.h"
+
+extern void rom_handoff(uint32_t r6, uint32_t r7, uint32_t r8, uint32_t entry)
+    __attribute__((noreturn));
+
+/* Resident exception entry points. */
+extern void vec_reset(void);
+extern void vec_undef(void);
+extern void vec_swi(void);
+extern void vec_pabt(void);
+extern void vec_dabt(void);
+extern void vec_addr(void);
+extern void vec_irq(void);
+extern void vec_fiq(void);
+
+static uint32_t vcnt(void)
+{
+    return REG32(CLIO_VCNT) & 0x7FFu;
+}
+
+static uint32_t detect_timing(void)
+{
+    uint32_t last = vcnt();
+    uint32_t i;
+    uint32_t wraps = 0;
+
+    for (i = 0; i < 0x100000u; i++) {
+        uint32_t v = vcnt();
+        if (v < last)
+            wraps++;
+        if (v >= 264)
+            return 1; /* PAL */
+        if (wraps >= 2)
+            return 0; /* NTSC */
+        last = v;
+    }
+    return 0;
+}
+
+static void timer_init(void)
+{
+    REG32(CLIO_TIM14CNT) = 61;
+    REG32(CLIO_TIM14BACK) = 61;
+    REG32(CLIO_TIM_CLR) = 0xFF000000u;
+    REG32(CLIO_TIM_SET) = 0x73000000u;
+}
+
+static void install_vectors(void)
+{
+    static void (*const targets[8])(void) = {
+        vec_reset, vec_undef, vec_swi, vec_pabt,
+        vec_dabt, vec_addr, vec_irq, vec_fiq,
+    };
+    volatile uint32_t *v = (volatile uint32_t *)0;
+    uint32_t i;
+
+    for (i = 0; i < 8; i++) {
+        int32_t off = ((int32_t)(uintptr_t)targets[i] -
+                      (int32_t)(i * 4u + 8u)) >> 2;
+        v[i] = 0xEA000000u | ((uint32_t)off & 0x00FFFFFFu);
+    }
+}
+
+static void halt(void)
+{
+    log_str("halt\n");
+    for (;;)
+        ;
+}
+
+/* dipir services called by the disc OS. */
+
+int32_t rom_query_sysinfo(uint32_t tag, void *info, uint32_t info_size)
+{
+    uint32_t timing = BOOT_TIMING;
+
+    (void)info;
+    (void)info_size;
+    switch (tag) {
+    case 0x10001u: /* SYSINFO_TAG_FIELDFREQ */
+        return timing ? 50 : 60;
+    case 0x20004u: /* SYSINFO_TAG_GRAPHDISPSUPP */
+        return timing ? 0x00020202 : 0x00010101;
+    default:
+        return -2;
+    }
+}
+
+int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+    (void)a0;
+    (void)a1;
+    (void)a2;
+    (void)a3;
+    /* Runtime disc re-entry is not implemented yet. */
+    return -1;
+}
+
+uint32_t rom_disc_os_version(void)
+{
+    uint32_t kernel = BOOT_KERNEL_AIF;
+    uint8_t version, revision;
+
+    if (kernel < 0x00010000u)
+        return 0;
+    version = *(volatile uint8_t *)(kernel + 0x94);
+    revision = *(volatile uint8_t *)(kernel + 0x95);
+    return ((uint32_t)version << 8) | revision;
+}
+
+void boot_main(uint32_t dram_size)
+{
+    uint8_t label[DISC_LABEL_SIZE];
+    uint32_t label_block = 0;
+    uint32_t first_block = 0;
+    RomTag tags[64];
+    uint32_t ntags = 0;
+    const RomTag *os_tag = 0, *misc_tag = 0, *old_misc_tag = 0;
+    const RomTag *perms_tag = 0;
+    LoadSet set;
+    uint32_t misc_addr = 0, kernel_addr = 0;
+    uint32_t adbio, slack, i;
+    uint32_t permissions = 0;
+    uint8_t kernel_version, kernel_revision;
+    uint32_t r6, r7;
+
+    log_reset();
+    log_str("oss-3do-bios\n");
+    log_kv("dram_size", dram_size);
+
+    install_vectors();
+
+    /* Clear the power-on reset reason bit. */
+    REG32(CLIO_CSTAT) = 0x20;
+
+    BOOT_TIMING = detect_timing();
+    log_kv("timing", BOOT_TIMING);
+
+    timer_init();
+
+    display_init(dram_size);
+    display_draw_logo();
+
+    adbio = REG32(CLIO_ADBIO);
+    slack = REG32(CLIO_TIM_SLACK);
+    log_kvhex("adbio", adbio);
+    REG32(CLIO_ADBIO) = (adbio | ADBIO_OTHERROM) & ~ADBIO_ROM2SEL;
+    REG32(CLIO_TIM_SLACK) = 336;
+
+    if (xbus_attach() != 0) {
+        log_str("xbus attach failed\n");
+        halt();
+    }
+    log_str("xbus attached\n");
+
+    if (disc_wait_ready() != 0) {
+        log_str("disc not ready\n");
+        halt();
+    }
+    if (disc_track_start(&first_block) != 0) {
+        halt();
+    }
+    if (disc_find_label(first_block, label, &label_block) != 0) {
+        log_str("no volume label\n");
+        halt();
+    }
+    mem_copy((void *)LABEL_COPY_ADDR, label, DISC_LABEL_SIZE);
+    log_str("volume id: ");
+    for (i = 40; i < 72 && label[i]; i++)
+        log_char((char)label[i]);
+    log_str("\n");
+
+    if (disc_read_romtags(first_block, tags, 64, &ntags) != 0)
+        halt();
+
+    for (i = 0; i < ntags; i++) {
+        if (tags[i].subsystem != 0x0F)
+            continue;
+        switch (tags[i].type) {
+        case 0x07: os_tag = &tags[i]; break;
+        case 0x0F: old_misc_tag = &tags[i]; break;
+        case 0x10: misc_tag = &tags[i]; break;
+        case 0x17: perms_tag = &tags[i]; break;
+        default: break;
+        }
+    }
+
+    if (!os_tag) {
+        log_str("no OS tag\n");
+        halt();
+    }
+    if (!misc_tag && !old_misc_tag) {
+        log_str("no misc tag\n");
+        halt();
+    }
+    if (misc_tag)
+        misc_tag = misc_tag;
+    else
+        misc_tag = old_misc_tag;
+
+    if (perms_tag)
+        permissions = perms_tag->offset; /* RSA_DEV_PERMS reserved word */
+
+    mem_set(&set, 0, sizeof(set));
+
+    if (component_load(first_block, misc_tag, dram_size, &set, &misc_addr) != 0)
+        halt();
+    if (component_load(first_block, os_tag, dram_size, &set, &kernel_addr) != 0)
+        halt();
+    loader_clear_gaps(&set);
+
+    REG32(BOOTDATA_ADDR) = 1;
+    REG32(BOOTDATA_ADDR + 4) = LABEL_COPY_ADDR;
+    REG32(BOOTDATA_ADDR + 8) = permissions;
+
+    kernel_version = *(volatile uint8_t *)(kernel_addr + 0x94);
+    kernel_revision = *(volatile uint8_t *)(kernel_addr + 0x95);
+    log_kv("kernel", kernel_addr);
+    log_kv("misc", misc_addr);
+    log_kv("kernel_version", kernel_version);
+    log_kv("kernel_revision", kernel_revision);
+    log_kvhex("permissions", permissions);
+
+    BOOT_KERNEL_AIF = kernel_addr;
+
+    /* Quiesce CLIO interrupts before the kernel takes over. */
+    REG32(CLIO_INTDIS0) = 0xFFFFFFFFu;
+    REG32(CLIO_INTDIS1) = 0xFFFFFFFFu;
+    REG32(CLIO_INTPEND0) = 0xFFFFFFFFu;
+    REG32(CLIO_INTPEND1) = 0xFFFFFFFFu;
+
+    REG32(CLIO_ADBIO) = adbio | ADBIO_OTHERROM;
+    REG32(CLIO_TIM_SLACK) = slack;
+
+    if (kernel_version >= 24) {
+        r6 = KERNEL_ABI_NEW;
+        r7 = BOOTDATA_ADDR;
+    } else {
+        r6 = KERNEL_ABI_OLD;
+        r7 = LABEL_COPY_ADDR;
+    }
+
+    log_str("handoff\n");
+    rom_handoff(r6, r7, misc_addr, kernel_addr);
+}
