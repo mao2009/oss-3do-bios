@@ -18,7 +18,10 @@ int xbus_attach(void);
  * position cannot silently drift (the READ sector count once went to byte 4
  * instead of byte 6).  The reply opcode is byte 0. */
 typedef struct {
-    uint8_t byte[7];
+    /* Volatile on purpose: the ARM60 has no halfword transfers, so the
+     * compiler must not merge adjacent byte stores into STRH/LDRH.  Each
+     * field access stays a single byte access. */
+    volatile uint8_t byte[7];
 } XbusCommand;
 
 /* Builders fill a caller-provided command; no struct is returned by value
