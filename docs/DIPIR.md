@@ -27,6 +27,8 @@ make -j4
 # not the current HEAD's ROM).  Re-measure for a new build.
 md5sum    build/oss-3do-bios.bin   # 1c810368d1a88322b3c8c760aedd80ae
 sha256sum build/oss-3do-bios.bin   # f6e3a7f3ba1dbd42d20995e1ab76860d64667359a721071b0a9d24429619fc86
+# Round 8 build with the entry-0 diagnostic change of section 12:
+sha256sum build/oss-3do-bios.bin   # f709e8eba73c15ff03a0459014aa81b8a458261907f746e7dbaaece6597a149c
 ```
 
 Runs (5DO 1.27.0, `~/opt/5do/FiveDo.Cli`):
@@ -263,9 +265,10 @@ These are OS-managed DRAM stacks, not the ROM's early stack. The OS also runs
 User mode elsewhere (trace of a kernel loop at `0x284E8` showed
 `cpsr=0x00000010`), but the observed dipir calls are from privileged modes.
 
-The current entry stub stores `r0-r3` and `lr` into fixed cells
-`0x80..0x90`. That is not nest-safe: a FIQ entry-0 call during an SVC entry-0
-call would overwrite the arguments of the outer call.
+The round-7 entry stub stored `r0-r3` and `lr` into fixed cells
+`0x80..0x90`. That was not nest-safe: a FIQ entry-0 call during an SVC entry-0
+call would overwrite the arguments of the outer call.  Section 12 records the
+round-8 fix.
 
 ## 9. Proven, inferred, unknown
 
@@ -360,7 +363,74 @@ disassembly. Until then, the table entry should remain a documented stub.
 * Is the return value checked at all, or is the call expected not to return?
 * Why does the accessor accept index 6 (the count word) as a service?
 
-## 12. References
+## 12. CR8-05/06: scratch cells and diagnostics (round 8)
+
+### Is the old scratch safe?
+
+The round-7 entry stub wrote `r0-r3` and `lr` to `0x80..0x90`, and the
+resident stubs incremented counters at `0x70` and `0x78`.
+
+Not safe against FIQ nesting.  The trace in section 8 shows the version
+service entered in SVC with FIQ enabled, and the SetROMSysInfo service
+entered in FIQ.  FIQ can therefore preempt an SVC dipir call; a nested entry-0
+call would overwrite the outer call's saved arguments, and the `0x70`/`0x78`
+increments are non-atomic read-modify-write pairs.
+
+No evidence of disc OS use was found, but it is not proven for every OS:
+
+* 5DO 1.27.0, 4000 frames, OS 24.225 (Psychic Detective Disc 1) and OS 23.10
+  (D no Shokutaku Disc 1), write watch over `0x60..0x400`: after the ROM's own
+  frame-1 copy there were no disc OS writes.  The only later writes were the
+  ROM's own counters.
+* 2 MiB RAM dumps at frame 4000: `0x70` and `0x80..0x93` are zero, and
+  `0x378..0x400` is zero; `0x354..0x378` contains only the ROM's own resident
+  blob (the new literal pool and diagnostic words).
+* Static scan of the extracted `System` files (kernel, folios, tasks, shell,
+  drivers): no PC-relative literal load of a value below `0x1000`, and no
+  `mov` of `0x70`, `0x78` or `0x80..0x93` that is then used as a base
+  address.  This does not prove that no code ever reads those cells.
+
+So the cells are unsafe for FIQ reasons even though no OS writer appeared in
+the examined runs.
+
+### Change
+
+`src/resident.S` and `src/main.c`:
+
+* `r0-r3` stay in registers and are taken as C parameters; the stub no longer
+  spills arguments.  Only `lr` is recorded, in `dipir_diag`.
+* `dipir_diag` lives in the resident blob declared by the `ROM_DIPIR` RomTag
+  record, with three words per mode group: `+0` return address, `+4` entry
+  count, `+8` version-service count.  Group 0 is every mode except FIQ, group
+  1 is FIQ's own bank.  This is justified by ARM exception masking: FIQ is
+  the only preemptor seen at a dipir call (the SVC call had IRQ masked), and
+  FIQ masks FIQ, so the two groups cannot nest inside each other.  A
+  User/System-mode call with IRQ enabled could in principle be preempted by
+  an IRQ-mode call and share group 0; no such call was observed.
+* Logging happens only outside FIQ and only with IRQ masked (true at every
+  observed dipir call).  The FIQ path records without logging, so a nested FIQ
+  cannot interleave with an outer log write.
+* `0x70`, `0x78` and `0x80..0x90` are no longer written.
+
+The resident blob now ends at `0x378` (was `0x354`).  Evidence for the
+extension is the write watch and RAM dump above, plus the fact that the
+resident size is declared in the RomTag table and the OS left the blob
+byte-identical in the earlier 15000-frame runs (section 7).  Residual risk:
+an OS version or later overlay outside the examined window could still use
+`0x354..0x378`; the declared RomTag size is the only contract against that.
+
+### CR8-05: `tools/bios_inspect.py` entry point
+
+`effective_entry()` returns `0` when `vectors[0]` has no decoded target.
+Address 0 is a real ARM address (the reset vector), so `0` is ambiguous: it
+can be a genuine entry point.  The tool should return an explicit unknown
+(JSON `null`, rendered as "unknown") and keep `0` as a real value when it is
+one.  Relatedly, the ELF input reports `e_entry` (`0x03000000` here) while the
+ROM input follows `vector[0]` to `0x03004be4`; the entry source is displayed
+but the two paths disagree about what "entry point" means.  `tools/` is owned
+by another task in this round, so this is reported, not edited.
+
+## 13. References
 
 * `src/resident.S` - table and stubs.
 * `src/main.c` - `rom_dipir_entry`, `rom_disc_os_version`.

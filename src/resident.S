@@ -25,12 +25,17 @@ resident_start:
     b       close_romfile
     b       disc_os_version
 
-@ Record the call arguments and return address in scratch cells so the C
-@ handler can log them (r0-r3 and lr are otherwise clobbered by its prologue).
+@ Record the return address in a per-mode diagnostic slot for the C
+@ handler.  r0-r3 are left in place: the handler takes them as parameters,
+@ so they are never spilled to fixed cells.  FIQ can preempt a service and
+@ FIQ has its own slot, so the two entries cannot overwrite each other.
 dipir_entry:
-    ldr     r12, =0x80
-    stmia   r12, {r0-r3}
-    str     lr, [r12, #16]
+    mrs     r12, cpsr
+    and     r12, r12, #0x1F
+    cmp     r12, #0x11          @ FIQ mode
+    adr     r12, dipir_diag
+    addeq   r12, r12, #12      @ FIQ slot
+    str     lr, [r12]
     ldr     pc, =rom_dipir_entry
 @ RSA services report success unconditionally.  This boot ROM performs no
 @ signature verification and must not be described as authenticated boot.
@@ -129,5 +134,16 @@ trap_addr:
     ldr     r1, =0xDEAD0004
     str     r1, [r0]
     b       .
+
+@ Per-mode diagnostics for the dipir services, inside the resident blob
+@ that the ROM_DIPIR RomTag record declares (three words per mode):
+@   +0  return address (dipir entry)   +4  entry count   +8  version count
+@ The first group is for every mode except FIQ; the second is FIQ's own.
+@ docs/DIPIR.md records the evidence that the disc OS leaves this area alone.
+    .balign 4
+    .global dipir_diag
+dipir_diag:
+    .word   0, 0, 0
+    .word   0, 0, 0
 
     .ltorg

@@ -86,26 +86,51 @@ static void halt(void)
 
 /* dipir services called by the disc OS. */
 
+/* Per-mode diagnostic slots published by the resident dipir entry.  Each
+ * mode group has three words: return address, entry count, version count.
+ * Group 0 is every mode except FIQ; group 1 is FIQ's own bank. */
+extern volatile uint32_t dipir_diag[6];
+
+static uint32_t dipir_cpsr(void)
+{
+    uint32_t cpsr;
+
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
+    return cpsr;
+}
+
+static volatile uint32_t *dipir_slot(uint32_t cpsr)
+{
+    return &dipir_diag[(cpsr & 0x1Fu) == 0x11u ? 3 : 0];
+}
+
 int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 {
-    (void)a0;
-    (void)a1;
-    (void)a2;
-    (void)a3;
-    REG32(0x70) = REG32(0x70) + 1;
-    log_str("dipir: a0=");
-    log_hex(REG32(0x80));
-    log_str(" a1=");
-    log_hex(REG32(0x84));
-    log_str(" a2=");
-    log_hex(REG32(0x88));
-    log_str(" a3=");
-    log_hex(REG32(0x8C));
-    log_str(" lr=");
-    log_hex(REG32(0x90));
-    log_str(" poll=");
-    log_hex(REG32(XBUS_POLL));
-    log_str("\n");
+    uint32_t cpsr = dipir_cpsr();
+    volatile uint32_t *slot = dipir_slot(cpsr);
+    uint32_t lr = slot[0];
+
+    slot[1]++;
+
+    /* The boot log is shared state.  FIQ can preempt a service, so the FIQ
+     * slot only records and never logs.  Outside FIQ, require IRQ to be
+     * masked (true at every observed dipir call) so an IRQ cannot preempt
+     * a log write either. */
+    if ((cpsr & 0x1Fu) != 0x11u && (cpsr & 0x80u)) {
+        log_str("dipir: a0=");
+        log_hex(a0);
+        log_str(" a1=");
+        log_hex(a1);
+        log_str(" a2=");
+        log_hex(a2);
+        log_str(" a3=");
+        log_hex(a3);
+        log_str(" lr=");
+        log_hex(lr);
+        log_str(" poll=");
+        log_hex(REG32(XBUS_POLL));
+        log_str("\n");
+    }
     /* Runtime disc re-entry is not implemented yet. */
     return -1;
 }
@@ -113,9 +138,9 @@ int32_t rom_dipir_entry(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3)
 uint32_t rom_disc_os_version(void)
 {
     uint32_t kernel = BOOT_KERNEL_AIF;
-    REG32(0x78) = REG32(0x78) + 1;
     uint8_t version, revision;
 
+    dipir_slot(dipir_cpsr())[2]++;
     if (kernel < 0x00010000u)
         return 0;
     version = *(volatile uint8_t *)(kernel + 0x94);
