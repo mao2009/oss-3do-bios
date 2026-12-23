@@ -104,8 +104,8 @@ clean. The next sector read runs in strict mode: the mode-1 sector header
 (12-byte sync, MSF at offset 12..14) must identify the requested block before
 anything is committed. A stream shifted by stale bytes fails that test even
 when its byte count and status happen to line up. If the proof fails, the
-read is refused and a bounded recovery budget (two verified failures) ends
-in `FAILED`, where no further bus access happens until an explicit device
+read is refused and a bounded recovery budget ends in `FAILED`; once the
+budget is exhausted, no further bus access happens until an explicit device
 reset succeeds.
 
 `xbus_attach()` never forces `IDLE` and never clears that budget: a

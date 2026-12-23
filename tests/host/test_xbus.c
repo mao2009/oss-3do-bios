@@ -60,6 +60,10 @@ static int delayed_data_active;
 /* Same data, but delivered only after the pending command's data phase is
  * fully consumed, like a real drive that sends the status reply last. */
 static int pending_status_after_data;
+/* Status bytes that keep arriving, one per POLL read, so a resync can never
+ * observe its idle window.  Models a drive that keeps streaming. */
+static uint32_t trickle_remaining;
+static uint8_t trickle_byte;
 /* Same-mode re-entry hook: fire a nested XBUS call from inside a POLL read. */
 static int reenter_on_poll;
 static int reenter_kind; /* 0 = xbus_recover, 1 = xbus_reset */
@@ -248,6 +252,10 @@ static uint32_t fake_read(uintptr_t addr)
     mmio_reads++;
     switch (off) {
     case 0x140: /* POLL */
+        if (trickle_remaining) {
+            trickle_remaining--;
+            status_push(trickle_byte);
+        }
         maybe_reenter();
         maybe_release_delayed();
         maybe_release_delayed_data();
@@ -362,6 +370,7 @@ static void fake_reset(void)
     delayed_data_active = 0;
     delayed_data_len = delayed_data_after = 0;
     pending_status_after_data = 0;
+    trickle_remaining = 0;
     reenter_on_poll = 0;
     reenter_kind = 0;
     reenter_rc = 0;
@@ -1227,6 +1236,28 @@ static void test_shifted_stream_rejected(void)
     CHECK(xbus_state == XBUS_STATE_CANCELLING);
 }
 
+/* The resync-failure branch of a reset must also remember data evidence: a
+ * later verified reset may not declare the path clean from a quiet window. */
+static void test_failed_resync_reset_keeps_data_unproven(void)
+{
+    fake_reset();
+    xbus_sync = XBUS_SYNC_NEEDED;
+    /* A status stream that never goes idle makes the resync fail, and data
+     * from the abandoned transfer arrives during the same reset. */
+    trickle_remaining = 200;
+    trickle_byte = 0x55;
+    delay_data(4, 0x90, 2);
+    CHECK(xbus_reset() == -1);
+    CHECK(xbus_state == XBUS_STATE_RESET_REQUIRED);
+    CHECK(xbus_data_unproven == 1);
+
+    trickle_remaining = 0;
+    status_head = status_tail = 0;
+    fake_quiesce();
+    CHECK(xbus_reset() == 0);
+    CHECK(xbus_state == XBUS_STATE_SCRUB_REQUIRED);
+}
+
 static void test_attach_recovers_failed_framing(void)
 {
     volatile uint32_t reply[4];
@@ -1322,6 +1353,7 @@ int main(void)
     test_strict_rejects_other_sector();
     test_attach_does_not_bypass_recovery();
     test_attach_recovers_failed_framing();
+    test_failed_resync_reset_keeps_data_unproven();
     test_shifted_stream_rejected();
 
     printf("xbus tests: PASS\n");
