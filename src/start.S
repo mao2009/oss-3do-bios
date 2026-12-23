@@ -38,14 +38,50 @@ _reset:
     .text
     .global rom_launcher
 rom_launcher:
-    @ Supervisor mode, IRQ and FIQ masked.
-    msr     cpsr_c, #0xD3
-
-    @ Release the low-memory ROM overlay: the first DRAM write does it and
-    @ 0x3C is reserved scratch for exactly this purpose.
+    @ Release the low-memory ROM overlay first: the first DRAM write does it
+    @ and 0x3C is reserved scratch for exactly this purpose.  The warm-resume
+    @ cells are only readable once DRAM is visible.
     mov     r0, #0
     mov     r1, #0x3C
     str     r0, [r1]
+
+    @ Warm resume.  A CLIO DIPIR reset asserts the ARM reset input while the
+    @ interrupted context (registers, stack, SPSR_svc) stays in the CPU and
+    @ DRAM is retained.  xbus_dipir_reset() publishes its continuation at
+    @ 0x40; resume it instead of repeating the cold boot.
+    ldr     r0, =0x34
+    ldr     r1, [r0]
+    ldr     r2, =0xB00710AD
+    cmp     r1, r2
+    bne     .Lcold_boot
+    ldr     r0, =0x03400028
+    ldr     r1, [r0]
+    tst     r1, #0x40
+    beq     .Lcold_boot
+    ldr     r0, =0x40
+    ldr     r1, [r0]
+    cmp     r1, #0
+    beq     .Lcold_boot
+    @ Validity: the continuation must be inside the boot ROM.
+    ldr     r2, =0x03000000
+    cmp     r1, r2
+    blo     .Lcold_boot
+    ldr     r2, =0x0301F000
+    cmp     r1, r2
+    bhs     .Lcold_boot
+    @ Validity: only a supervisor context may be resumed.
+    mrs     r2, spsr
+    and     r2, r2, #0x1F
+    cmp     r2, #0x13
+    bne     .Lcold_boot
+    mov     r2, #0
+    str     r2, [r0]
+    mov     r3, #1
+    mov     pc, r1
+
+.Lcold_boot:
+    @ Supervisor mode, IRQ and FIQ masked.
+    msr     cpsr_c, #0xD3
 
     @ Decode DRAM size from MADAM MSYS:
     @   b0 = 1 << ((v >> 4) & 6); b1 = 1 << ((v >> 2) & 6)
@@ -169,6 +205,45 @@ rom_launcher:
     @ boot_main does not return.
 .Lhalt:
     b       .Lhalt
+
+@
+@ void xbus_dipir_reset(void)
+@
+@ Clear the XBUS DIPIR CURRENT latches through the CLIO reset (soft reset +
+@ clear DIPIR), then continue at 1f.  The reset asserts the ARM reset input;
+@ the reset entry recognises the published continuation at 0x40 and returns
+@ here with r3 = 1 and SPSR_svc intact.  An emulator that does not model the
+@ reset input simply falls through with r3 = 0.
+@
+@ Only SVC context is supported: the return restores CPSR from SPSR_svc.
+@ r4-r11 are untouched (callee-saved), r0-r3 are caller-clobbered.
+@
+    .global xbus_dipir_reset
+    .type xbus_dipir_reset, %function
+xbus_dipir_reset:
+    push    {lr}
+    mov     r3, #0
+    ldr     r0, =0x40
+    adr     r1, 1f
+    str     r1, [r0]
+    ldr     r0, =0x03400028
+    mov     r1, #0x30              @ soft reset | clear DIPIR
+    str     r1, [r0]
+1:
+    ldr     r0, =0x40
+    mov     r1, #0
+    str     r1, [r0]
+    @ Clear the reset reason left by the CLIO reset.
+    ldr     r0, =0x03400028
+    mov     r1, #0x20
+    str     r1, [r0]
+    cmp     r3, #0
+    beq     2f
+    pop     {r0}
+    @ Return to the interrupted context, restoring its CPSR from SPSR_svc.
+    movs    pc, r0
+2:
+    pop     {pc}
 
 @
 @ Early exception traps (targets of the vector tables installed before C).

@@ -59,8 +59,10 @@ static int drive_status(uint32_t *status)
 {
     volatile uint32_t reply[4];
     uint32_t len = 0;
+    XbusCommand command;
 
-    if (xbus_command(0x82000000u, 0, reply, &len, status) != 0 || len < 2)
+    xbus_cmd_status(&command);
+    if (xbus_command_ex(command, reply, &len, status) != 0 || len < 2)
         return -1;
     return 0;
 }
@@ -120,7 +122,10 @@ int disc_wait_ready(void)
                     uint32_t slen = 0;
                     log_str("cd: spin-up\n");
                     uint32_t st = 0;
-                    if (xbus_command(0x02000000u, 0, srep, &slen, &st) != 0) {
+                    XbusCommand spin;
+
+                    xbus_cmd_spin_up(&spin);
+                    if (xbus_command_ex(spin, srep, &slen, &st) != 0) {
                         log_str("cd: spin-up command failed\n");
                     } else {
                         log_str("cd: spin-up status ");
@@ -159,7 +164,10 @@ int disc_track_start(uint32_t *first_block)
 
     /* Disc information. */
     uint32_t status = 0;
-    if (xbus_command(0x8B000000u, 0, reply, &len, &status) != 0 || len < 7) {
+    XbusCommand command;
+
+    xbus_cmd_disc_info(&command);
+    if (xbus_command_ex(command, reply, &len, &status) != 0 || len < 7) {
         log_str("cd: disc info failed\n");
         return -1;
     }
@@ -203,7 +211,8 @@ int disc_track_start(uint32_t *first_block)
     {
         int have_session = 0;
         uint32_t flags = 0;
-        if (xbus_command(0x8D000000u, 0, reply, &len, &status) != 0 ||
+        xbus_cmd_session_info(&command);
+        if (xbus_command_ex(command, reply, &len, &status) != 0 ||
             len < 2) {
             log_str("cd: session information unavailable\n");
         } else if (status & 0x10) {
@@ -224,7 +233,8 @@ int disc_track_start(uint32_t *first_block)
     }
 
     /* Track 1 TOC. */
-    if (xbus_command(0x8C000100u, 0, reply, &len, &status) != 0 || len < 8) {
+    xbus_cmd_toc(1, &command);
+    if (xbus_command_ex(command, reply, &len, &status) != 0 || len < 8) {
         log_str("cd: TOC failed\n");
         return -1;
     }

@@ -336,6 +336,10 @@ static void fake_write(uintptr_t addr, uint32_t v)
 
 /* ---- firmware-side stubs --------------------------------------------- */
 
+/* start.S performs the real CLIO reset; the host model counts the call. */
+static int dipir_reset_calls;
+void xbus_dipir_reset(void) { dipir_reset_calls++; }
+
 void log_str(const char *s) { (void)s; }
 void log_hex(uint32_t v) { (void)v; }
 void log_char(char c) { (void)c; }
@@ -371,6 +375,7 @@ static void fake_reset(void)
     delayed_data_len = delayed_data_after = 0;
     pending_status_after_data = 0;
     trickle_remaining = 0;
+    dipir_reset_calls = 0;
     reenter_on_poll = 0;
     reenter_kind = 0;
     reenter_rc = 0;
@@ -755,8 +760,29 @@ static void test_attach_drain_limit(void)
     fake_reset();
     for (i = 0; i < 70; i++)
         status_push(0x55);
-    CHECK(xbus_attach() == -1);
-    CHECK(xbus_sync == XBUS_SYNC_NEEDED);
+    /* The common resync cannot frame the FIFO, so attach takes the bounded
+     * device-reset path instead of trusting a partial drain. */
+    CHECK(xbus_attach() == 0);
+    CHECK(xbus_sync == XBUS_SYNC_OK);
+    CHECK(xbus_state == XBUS_STATE_IDLE);
+    CHECK(status_count() == 0);
+}
+
+static void test_media_ack_clears_dipir(void)
+{
+    fake_reset();
+    media_bits = POLL_MEDIA | POLL_MEDIA_ACCESS;
+    xb[(XBUS_DIPIR1 - PAGE_BASE) / 4] = XBUS_DIPIR_CURRENT;
+    update_poll();
+    CHECK(xbus_attach() == 0);
+    CHECK(dipir_reset_calls == 1);
+    CHECK((poll_word() & (POLL_MEDIA | POLL_MEDIA_ACCESS)) == 0);
+    CHECK(xbus_state == XBUS_STATE_IDLE);
+
+    /* A clean path without the latch does not reset the CLIO. */
+    fake_reset();
+    CHECK(xbus_attach() == 0);
+    CHECK(dipir_reset_calls == 0);
 }
 
 /* ---- sector-read tests ----------------------------------------------- */
@@ -1118,6 +1144,76 @@ static void test_fault_during_media_change(void)
     CHECK((poll_word() & (POLL_MEDIA | POLL_MEDIA_ACCESS)) == 0);
 }
 
+/* The READ packet's byte layout: the sector count is the LAST byte.  The
+ * regression is a count written to byte 4, which asks for 65536 sectors. */
+static void test_read_command_bytes(void)
+{
+    XbusCommand c;
+    uint8_t buf[XBUS_SECTOR_SIZE];
+    const uint8_t status[2] = { 0x10, 0x00 };
+    const uint8_t expected[7] = { 0x10, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01 };
+    uint32_t i;
+
+    xbus_cmd_read(150, 1, &c);
+    for (i = 0; i < 7; i++)
+        CHECK(c.byte[i] == expected[i]);
+
+    fake_reset();
+    data_reply(XBUS_SECTOR_SIZE, 0x11);
+    status_reply(status, sizeof(status));
+    CHECK(xbus_read_block(150, buf) == 0);
+    CHECK(cmd_len == 7);
+    for (i = 0; i < 7; i++)
+        CHECK(cmd_bytes[i] == expected[i]);
+}
+
+static void test_named_command_bytes(void)
+{
+    XbusCommand c;
+    uint32_t i;
+
+    xbus_cmd_status(&c);
+    CHECK(c.byte[0] == 0x82);
+    for (i = 1; i < 7; i++)
+        CHECK(c.byte[i] == 0);
+    xbus_cmd_spin_up(&c);
+    CHECK(c.byte[0] == 0x02);
+    xbus_cmd_disc_info(&c);
+    CHECK(c.byte[0] == 0x8B);
+    xbus_cmd_session_info(&c);
+    CHECK(c.byte[0] == 0x8D);
+    xbus_cmd_toc(1, &c);
+    CHECK(c.byte[0] == 0x8C && c.byte[2] == 1);
+}
+
+/* Binary MSF conversion, including every field boundary. */
+static void test_read_command_msf_boundaries(void)
+{
+    static const struct { uint32_t block; uint8_t msf[3]; } cases[] = {
+        { 0,      { 0, 0, 0 } },
+        { 9,      { 0, 0, 9 } },
+        { 10,     { 0, 0, 10 } },
+        { 74,     { 0, 0, 74 } },
+        { 75,     { 0, 1, 0 } },
+        { 749,    { 0, 9, 74 } },
+        { 750,    { 0, 10, 0 } },
+        { 4499,   { 0, 59, 74 } },
+        { 4500,   { 1, 0, 0 } },
+        { 44999,  { 9, 59, 74 } },
+        { 45000,  { 10, 0, 0 } },
+        { 449999, { 99, 59, 74 } },
+    };
+    uint32_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        XbusCommand c;
+        xbus_cmd_read(cases[i].block, 1, &c);
+        CHECK(c.byte[1] == cases[i].msf[0]);
+        CHECK(c.byte[2] == cases[i].msf[1]);
+        CHECK(c.byte[3] == cases[i].msf[2]);
+    }
+}
+
 static void test_late_status_byte_after_reply(void)
 {
     volatile uint32_t reply[4];
@@ -1327,6 +1423,7 @@ int main(void)
     test_invalid_msf_no_mmio();
     test_media_change();
     test_attach_drain_limit();
+    test_media_ack_clears_dipir();
 
     /* Sector data / state model */
     test_sector_read_and_level_held_data();
@@ -1347,6 +1444,9 @@ int main(void)
     test_repeated_faults_bounded();
     test_fault_during_media_change();
     test_reentry_refused();
+    test_read_command_bytes();
+    test_named_command_bytes();
+    test_read_command_msf_boundaries();
     test_late_status_byte_after_reply();
     test_sector_address_mismatch_rejected();
     test_strict_requires_identity();

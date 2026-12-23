@@ -10,8 +10,31 @@
 /* Attach to MEI unit 0.  Returns 0 on success. */
 int xbus_attach(void);
 
+/* A MEI command is exactly seven bytes.  Builders name each field so a byte
+ * position cannot silently drift (the READ sector count once went to byte 4
+ * instead of byte 6).  The reply opcode is byte 0. */
+typedef struct {
+    uint8_t byte[7];
+} XbusCommand;
+
+/* Builders fill a caller-provided command; no struct is returned by value
+ * (the freestanding build has no memcpy for the copy). */
+void xbus_cmd_status(XbusCommand *command);
+void xbus_cmd_spin_up(XbusCommand *command);
+void xbus_cmd_disc_info(XbusCommand *command);
+void xbus_cmd_session_info(XbusCommand *command);
+void xbus_cmd_toc(uint8_t track, XbusCommand *command);
+/* READ: 10 <minute> <second> <frame> 00 00 <sectors>, binary MSF.
+ * sectors must be 1..255; only one sector is currently read at a time. */
+void xbus_cmd_read(uint32_t block, uint8_t sectors, XbusCommand *command);
+
+/* Send a structured command and collect the status reply. */
+int xbus_command_ex(XbusCommand command, volatile uint32_t reply[4],
+                    uint32_t *reply_len, uint32_t *status);
+
 /* Send a 7-byte command (packed big-endian in two words) and collect the
- * status reply.  w0 holds command bytes 0..3, w1 bytes 4..6 in its top 24
+ * status reply.  Legacy packing kept for the non-data commands; new code
+ * uses xbus_command_ex().  w0 holds command bytes 0..3, w1 bytes 4..6 in its top 24
  * bits.  The reply is packed four bytes per word and reply_len bytes are
  * valid.
  *

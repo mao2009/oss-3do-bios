@@ -5,6 +5,10 @@
 #include "log.h"
 #include "util.h"
 
+/* Implemented in start.S: CLIO reset that clears the DIPIR latch and resumes
+ * here through the reset vector's warm-resume contract. */
+void xbus_dipir_reset(void);
+
 /* Overridable so host tests can exercise timeout paths without polling a
  * production-sized budget. */
 #ifndef XBUS_TIMEOUT
@@ -264,14 +268,70 @@ static int xbus_data_uncertain(void)
 
 #define XBUS_RECOVER_ATTEMPTS 2u
 
-static void xbus_write_command(uint32_t w0, uint32_t w1)
+static void xbus_write_command(XbusCommand command)
 {
     uint32_t i;
 
-    for (i = 0; i < 4; i++)
-        XBUS_WRITE32(XBUS_CMDSTAT, (uint8_t)(w0 >> (24 - 8 * i)));
-    for (i = 0; i < 3; i++)
-        XBUS_WRITE32(XBUS_CMDSTAT, (uint8_t)(w1 >> (24 - 8 * i)));
+    for (i = 0; i < 7; i++)
+        XBUS_WRITE32(XBUS_CMDSTAT, command.byte[i]);
+}
+
+static void xbus_cmd_clear(XbusCommand *command, uint8_t opcode)
+{
+    uint32_t i;
+
+    command->byte[0] = opcode;
+    for (i = 1; i < 7; i++)
+        command->byte[i] = 0;
+}
+
+void xbus_cmd_status(XbusCommand *command)
+{
+    xbus_cmd_clear(command, 0x82);
+}
+
+void xbus_cmd_spin_up(XbusCommand *command)
+{
+    xbus_cmd_clear(command, 0x02);
+}
+
+void xbus_cmd_disc_info(XbusCommand *command)
+{
+    xbus_cmd_clear(command, 0x8B);
+}
+
+void xbus_cmd_session_info(XbusCommand *command)
+{
+    xbus_cmd_clear(command, 0x8D);
+}
+
+void xbus_cmd_toc(uint8_t track, XbusCommand *command)
+{
+    xbus_cmd_clear(command, 0x8C);
+    command->byte[2] = track;
+}
+
+/*
+ * MEI READ command.
+ *
+ * The command MSF is binary, not BCD, and is an absolute CD frame with no
+ * lead-in subtraction (track 1 of a data disc starts at 00:02:00 = block
+ * 150).  The sector count is the LAST command byte (byte 6); earlier code
+ * put it in byte 4, which asks for 65536 sectors.  Only one sector is used:
+ * the protocol's maximum is not verified, so the builder accepts 1..255 but
+ * the driver only ever asks for one.
+ */
+void xbus_cmd_read(uint32_t block, uint8_t sectors, XbusCommand *command)
+{
+    uint32_t rem, minutes, seconds, frames;
+
+    xbus_cmd_clear(command, 0x10);
+    minutes = udivmod32(block, 4500u, &rem);
+    seconds = udivmod32(rem, 75u, &frames);
+    command->byte[1] = (uint8_t)minutes;
+    command->byte[2] = (uint8_t)seconds;
+    command->byte[3] = (uint8_t)frames;
+    command->byte[6] = sectors;
 }
 
 /*
@@ -330,6 +390,34 @@ static int xbus_reset_locked(void)
 }
 
 /*
+ * Acknowledge a pending media access and clear the DIPIR CURRENT latch.
+ *
+ * Acknowledging media access can latch DIPIR for the selected unit; while
+ * CURRENT is set the CLIO blocks FIFO accesses to that unit (a data abort on
+ * the first command byte).  The latch is cleared through the CLIO reset, which
+ * also resets the XBUS interface, so unit selection and FIFO framing are
+ * re-established afterwards rather than assumed.
+ *
+ * This runs for every media-access acknowledgement (attach and recovery), not
+ * only the first boot.
+ */
+static void xbus_media_ack_locked(void)
+{
+    XBUS_WRITE32(XBUS_POLL, POLL_MEDIA_ACCESS);
+    if ((XBUS_READ32(XBUS_DIPIR1) & XBUS_DIPIR_CURRENT) ||
+        (XBUS_READ32(XBUS_DIPIR2) & XBUS_DIPIR_CURRENT)) {
+        xbus_dipir_reset();
+        /* The CLIO reset may have cleared the unit selection and the FIFOs. */
+        XBUS_WRITE32(XBUS_SEL, 0);
+        XBUS_WRITE32(XBUS_POLL, POLL_MEDIA_ACCESS);
+        xbus_sync = XBUS_SYNC_NEEDED;
+        /* No transfer state is changed here: an outstanding transfer stays
+         * unproven (strict read required), while an idle path stays idle -
+         * the CLIO reset cannot make a completed transfer incomplete. */
+    }
+}
+
+/*
  * Reinitialise the unit after a verified reset.  Unit selection is kept (a
  * FIFO reset does not change it and the driver only uses the selected
  * unit), while a pending media change is acknowledged so that a fault during
@@ -337,7 +425,7 @@ static int xbus_reset_locked(void)
  */
 static void xbus_reinit_locked(void)
 {
-    XBUS_WRITE32(XBUS_POLL, POLL_MEDIA_ACCESS);
+    xbus_media_ack_locked();
 }
 
 /*
@@ -564,21 +652,24 @@ int xbus_attach(void)
 
     XBUS_WRITE32(XBUS_SEL, 0); /* MEI unit 0 */
 
-    /* Acknowledge media access (write one to clear) and drop the enables. */
-    XBUS_WRITE32(XBUS_POLL, POLL_MEDIA_ACCESS);
+    /* Acknowledge media access (write one to clear), clearing DIPIR if the
+     * acknowledgement latched it. */
+    xbus_media_ack_locked();
     log_str("xbus poll after ack=");
     log_hex(XBUS_READ32(XBUS_POLL));
+    log_str(" dipir1=");
+    log_hex(XBUS_READ32(XBUS_DIPIR1));
+    log_str(" dipir2=");
+    log_hex(XBUS_READ32(XBUS_DIPIR2));
     log_str("\n");
 
-    /* Drain any stale status bytes.  Residue beyond the bounded drain is a
-     * failure: attaching is not successful while the FIFO is still framed
-     * wrongly. */
-    t = XBUS_RESYNC_DRAIN;
-    while ((XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID) && t--)
-        (void)XBUS_READ32(XBUS_CMDSTAT);
-    if (XBUS_READ32(XBUS_POLL) & POLL_STAT_VALID) {
-        xbus_sync = XBUS_SYNC_NEEDED;
-        rc = -1;
+    /* One common resynchronisation instead of a bespoke drain: late status
+     * bytes, intermittent replies and the drain bound are handled there. */
+    xbus_sync = XBUS_SYNC_NEEDED;
+    if (xbus_resync() != 0) {
+        log_str("xbus: attach resync failed; bounded reset\n");
+        if (xbus_recover_locked() != 0)
+            rc = -1;
     }
 
 out:
@@ -605,8 +696,8 @@ int xbus_reset(void)
     return rc;
 }
 
-int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
-                 uint32_t *reply_len, uint32_t *status)
+int xbus_command_ex(XbusCommand command, volatile uint32_t reply[4],
+                    uint32_t *reply_len, uint32_t *status)
 {
     uint32_t i;
     uint32_t local[4] = { 0, 0, 0, 0 };
@@ -637,7 +728,7 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
         rc = -8;
         goto out;
     }
-    xbus_write_command(w0, w1);
+    xbus_write_command(command);
 
     if (wait_mask(POLL_STAT_VALID)) {
         xbus_sync = XBUS_SYNC_NEEDED;
@@ -645,7 +736,7 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
         goto out;
     }
 
-    rc = drain_status(w0 >> 24, local, &len, status);
+    rc = drain_status(command.byte[0], local, &len, status);
     for (i = 0; i < 4; i++)
         reply[i] = local[i];
     *reply_len = len;
@@ -653,6 +744,22 @@ int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
 out:
     xbus_exit();
     return rc;
+}
+
+/* Legacy two-word packing: w0 is bytes 0..3, w1 bytes 4..6 in its top 24
+ * bits.  Kept so existing callers and tests are unchanged; the READ path uses
+ * xbus_cmd_read() instead. */
+int xbus_command(uint32_t w0, uint32_t w1, volatile uint32_t reply[4],
+                 uint32_t *reply_len, uint32_t *status)
+{
+    XbusCommand command;
+    uint32_t i;
+
+    for (i = 0; i < 4; i++)
+        command.byte[i] = (uint8_t)(w0 >> (24 - 8 * i));
+    for (i = 0; i < 3; i++)
+        command.byte[4 + i] = (uint8_t)(w1 >> (24 - 8 * i));
+    return xbus_command_ex(command, reply, reply_len, status);
 }
 
 #define MSF_MAX_FRAME (99u * 4500u + 59u * 75u + 74u)
@@ -739,17 +846,15 @@ static int xbus_sector_ident(uint32_t block, const uint8_t *s)
  */
 static int xbus_transfer_locked(uint32_t block, void *dst, int strict)
 {
-    uint32_t w0, w1, i, rem, minutes, seconds, frames;
+    XbusCommand command;
+    uint32_t i;
     uint32_t reply[4], len = 0, st = 0;
     int r;
 
-    minutes = udivmod32(block, 4500u, &rem);
-    seconds = udivmod32(rem, 75u, &frames);
-    w0 = (0x10u << 24) | (minutes << 16) | (seconds << 8) | frames;
-    w1 = 1u << 24; /* byte 6: sector count */
+    xbus_cmd_read(block, 1, &command);
 
     xbus_state = XBUS_STATE_COMMAND_PENDING;
-    xbus_write_command(w0, w1);
+    xbus_write_command(command);
 
     for (i = 0; i < XBUS_SECTOR_SIZE; i++) {
         uint32_t t = XBUS_TIMEOUT;

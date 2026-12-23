@@ -43,7 +43,13 @@
 #define CLIO_TIM_SLACK  (CLIO_BASE + 0x220u)
 
 #define CSTAT_POWER_ON  0x00000001u
-#define CSTAT_DIPRESET  0x00000040u
+#define CSTAT_DIPRESET  0x00000040u /* DIPIR reset reason */
+/* CLIO reset control written to CSTAT.  A soft reset asserts the ARM reset
+ * input; the reset entry resumes at BOOT_DIPIR_CONT when it is published. */
+#define CLIO_RESET_SOFT        0x00000010u
+#define CLIO_RESET_CLEAR_DIPIR 0x00000020u
+/* XBUS DIPIR latch bits: CURRENT blocks FIFO access to the selected unit. */
+#define XBUS_DIPIR_CURRENT     0x00008000u
 
 #define ADBIO_OTHERROM  0x00000040u
 #define ADBIO_ROM2SEL   0x00000004u
