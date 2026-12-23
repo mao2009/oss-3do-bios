@@ -71,6 +71,14 @@ rom_launcher:
     and     r2, r2, #0x1F
     cmp     r2, #0x13
     bne     .Lcold_boot
+    @ Validity: the preserved SVC stack must be inside DRAM.
+    mov     r2, sp
+    ldr     r3, =0x00010000
+    cmp     r2, r3
+    blo     .Lcold_boot
+    ldr     r3, =0x00800000
+    cmp     r2, r3
+    bhi     .Lcold_boot
     mov     r2, #0
     str     r2, [r0]
     mov     r3, #1

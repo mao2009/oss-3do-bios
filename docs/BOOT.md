@@ -85,6 +85,21 @@ been consumed, so it is not used to detect an over-transfer; once data is
 announced the drive supplies exactly one 2048-byte sector, followed by the
 status reply.
 
+### Transfer format contract
+
+The MEI data stream is 2048 bytes of cooked user data: the ISO volume label
+sits at offset 40 and there is no sync pattern, sector header, EDC or ECC.
+Raw-sector interpretation therefore exists only behind an explicit format
+switch, and nothing selects it: there is no evidence that the READ command
+returns raw data.  In cooked format the driver never interprets data bytes as
+a header, so user data that happens to start with a sync-like pattern is not
+rejected.  Short data phases and equal-length zero fill cannot be detected
+while `POLL_DATA_VALID` is level-held; the driver guarantees framing, not
+content.  After an abandoned transfer a strict read has no way to prove the
+stream alignment for cooked data, so it is refused and the bounded recovery
+budget decides when the path is declared failed.  No transfer is retried
+forever, reported as success, or completed with zero fill.
+
 ### Transfer state model
 
 The data path has one explicit state (`src/xbus.c`): `IDLE`,
@@ -125,6 +140,11 @@ this path.  The preservation and content of `SPSR_svc`/`R14_svc` across the
 reset are emulator-modeled behaviour, not an ARM architectural guarantee,
 and remain `HARDWARE_UNVERIFIED`.  The warm-resume assembly itself is covered
 by emulator boot, not by a host test.
+
+The continuation must be the canonical `xbus_dipir_resume` label
+(word-aligned), and the preserved SVC stack pointer must lie inside DRAM;
+stale resume information is cleared on the cold path.  The warm path touches
+only r0-r3, so r4-r11 of the interrupted context are preserved.
 
 ### Reset and abandoned transfers
 
