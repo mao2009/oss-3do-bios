@@ -98,7 +98,8 @@ while `POLL_DATA_VALID` is level-held; the driver guarantees framing, not
 content.  After an abandoned transfer a strict read has no way to prove the
 stream alignment for cooked data, so it is refused and the bounded recovery
 budget decides when the path is declared failed.  No transfer is retried
-forever, reported as success, or completed with zero fill.
+forever or completed with zero fill; a short data phase cannot be detected, so
+the driver does not claim content correctness.
 
 ### Transfer state model
 
@@ -144,7 +145,10 @@ by emulator boot, not by a host test.
 The continuation must be the canonical `xbus_dipir_resume` label
 (word-aligned), and the preserved SVC stack pointer must lie inside DRAM;
 stale resume information is cleared on the cold path.  The warm path touches
-only r0-r3, so r4-r11 of the interrupted context are preserved.
+only r0-r3, so r4-r11 of the interrupted context are preserved.  The SPSR mode
+check is a heuristic: a reset does not define SPSR_svc, so it can reject but
+cannot prove the interrupted mode.  The stack bound uses the DRAM size cell
+written by the previous boot.
 
 ### Reset and abandoned transfers
 

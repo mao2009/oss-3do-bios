@@ -160,7 +160,11 @@ uint32_t rom_disc_os_version(void)
      * owns memory: never dereference it without both a lower and an upper
      * bound, and check the addition against the DRAM size instead of
      * wrapping (CR14-03). */
-    if (kernel < 0x00010000u || dram == 0)
+    if (kernel < 0x00010000u)
+        return 0;
+    /* Reject a too-small limit before subtracting: the subtraction itself
+     * would wrap in uint32_t. */
+    if (dram <= AIF_VERSION_OFFSET + AIF_VERSION_SPAN)
         return 0;
     if (kernel > dram - AIF_VERSION_OFFSET - AIF_VERSION_SPAN)
         return 0;

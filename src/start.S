@@ -71,14 +71,17 @@ rom_launcher:
     and     r2, r2, #0x1F
     cmp     r2, #0x13
     bne     .Lcold_boot
-    @ Validity: the preserved SVC stack must be inside DRAM.
+    @ Validity: the preserved SVC stack must be inside DRAM.  The size cell
+    @ (0x60) was written by the previous boot; a value outside the supported
+    @ range means the resume information cannot be trusted.
     mov     r2, sp
     ldr     r3, =0x00010000
     cmp     r2, r3
     blo     .Lcold_boot
-    ldr     r3, =0x00800000
-    cmp     r2, r3
-    bhi     .Lcold_boot
+    ldr     r3, =0x60
+    ldr     r3, [r3]
+    cmp     r3, r2
+    bls     .Lcold_boot
     mov     r2, #0
     str     r2, [r0]
     mov     r3, #1

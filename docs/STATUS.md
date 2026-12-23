@@ -239,7 +239,7 @@ machine (the investigation itself was done at `07bc02e`).
 | Item | Result |
 | --- | --- |
 | CR14-01 cooked/raw | The data stream is a cooked 2048-byte contract. Raw header interpretation is behind an explicit switch that nothing selects (no evidence for raw). A cooked sector with a sync-like prefix and a different MSF is accepted (regression test); the same bytes in raw format are rejected |
-| CR14-02 warm resume | The reset entry resumes only the canonical continuation label, requires word alignment, SVC context, an in-DRAM SVC stack and the CSTAT reason bit; stale resume information is cleared on the cold path. r4-r11 are untouched by the warm path |
+| CR14-02 warm resume | The reset entry resumes only the canonical continuation label, requires word alignment, an SVC mode field (heuristic: a reset does not define SPSR), an SVC stack inside the DRAM size cell and the CSTAT reason bit; stale resume information is cleared on the cold path. r4-r11 are untouched by the warm path |
 | CR14-03 OS version | `rom_disc_os_version` checks the lower bound and the DRAM upper bound (no wrap) before reading the AIF version bytes |
 | CR14-04 IRQ/FIQ | The CPSR mask/restore assembly carries memory clobbers; the GCC 13 disassembly shows the guarded accesses inside the masked region. The guard is safe from any privileged mode and refuses nested calls. Runtime dipir re-entry is still not implemented |
 | CR14-05/06 recovery | Cooked strict reads are refused (no content proof exists), never zero-filled or reported as success; recovery is bounded and ends in a diagnostic halt. Automatic restart is not implemented |

@@ -12,7 +12,8 @@
  * with the common resync, and falls back to the bounded device reset.
  * Returns 0 when the interface is attached and status framing is usable; the
  * data path may still be SCRUB_REQUIRED, in which case commands stay refused
- * until a strict read proves it.  It never forces the data path to IDLE or
+ * until a strict read proves it (possible only for raw-format data; cooked
+ * data can never be proven and is refused).  It never forces the data path to IDLE or
  * clears the recovery budget. */
 int xbus_attach(void);
 
@@ -87,10 +88,16 @@ static inline uint32_t xbus_reply_byte(const volatile uint32_t reply[4],
  * driver guarantees.
  *
  * Re-entrancy contract: the busy guard masks IRQ and FIQ around its
- * check-and-set and restores CPSR exactly, so it is safe from any privileged
- * mode that can write CPSR.  A nested call (for example from an FIQ handler)
- * is refused with an error, never queued.  Runtime dipir re-entry is NOT
- * implemented; only the boot thread calls this driver.
+ * check-and-set and restores CPSR exactly, so the guard itself is
+ * mode-independent.  A nested call (for example from an FIQ handler) is
+ * refused with an error, never queued.  The media-acknowledgement path,
+ * however, is SVC-only: it pushes/pops on the current stack and the DIPIR
+ * reset resumes in SVC.  Runtime dipir re-entry is NOT implemented; only the
+ * boot thread (SVC) calls this driver.
+ *
+ * A new READ command is assumed to clear POLL_DATA_VALID (observed on 5DO).
+ * If a drive kept it asserted with an empty FIFO, a short data phase could not
+ * be detected; see the transfer-integrity notes above.
  *
  * dst is written only after a complete transfer, so a failed read leaves it
  * unchanged.
