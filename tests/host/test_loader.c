@@ -280,6 +280,12 @@ static void test_kernel_aif(void)
     check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
           "valid AIF kernel accepted");
 
+    /* An empty kernel name at +0xC0 is permitted; it is not used for boot. */
+    memset(h + 0xC0, 0, 32);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "empty AIF kernel name accepted");
+    memcpy(h + 0xC0, "Test", 4);
+
     put_be32(h + 4, 0x10000000u);
     check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
           "non-branch AIF word rejected");
