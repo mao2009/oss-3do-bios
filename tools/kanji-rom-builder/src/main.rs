@@ -17,6 +17,9 @@ const COPYRIGHT_OFFSET: usize = 0xE1E44;
 
 const UNIFONT_COPYRIGHT: &[u8] = b"Kanji ROM generated from Unifont (SIL OFL 1.1)";
 const SHINONOME_COPYRIGHT: &[u8] = b"Kanji ROM generated from Shinonome 16 (Public Domain)";
+/// CR09-03: arbitrary/synthetic fonts use the distinct `custom`
+/// source so they can never be stamped as official Shinonome.
+const CUSTOM_COPYRIGHT: &[u8] = b"Kanji ROM generated from custom font (check licence)";
 
 /// Expected provenance-manifest fields for the Shinonome source
 /// (CR-01). The converter (`tools/bdf_to_kanji_hex.py --manifest`)
@@ -32,8 +35,11 @@ const PINNED_SHINONOME_HEX_SHA256: &str =
     "9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764";
 /// Per-role converted glyph counts `--strict` requires in the
 /// manifest `inputs` list, for the pinned Shinonome 0.9.11p1 set.
-const EXPECTED_STRICT_INPUT_GLYPHS: [(&str, i64); 3] =
-    [("full", 6879), ("half-ascii", 95), ("half-katakana", 63)];
+const EXPECTED_STRICT_INPUT_GLYPHS: [(&str, i64, &str); 3] = [
+    ("full", 6879, "shnmk16.bdf"),
+    ("half-ascii", 95, "shnm8x16a.bdf"),
+    ("half-katakana", 63, "shnm8x16r.bdf"),
+];
 
 /// Provenance of the generated ROM, selected explicitly via `--source`.
 /// There is no auto-detection from the input contents.
@@ -42,6 +48,7 @@ enum Source {
     #[default]
     Unifont,
     Shinonome,
+    Custom,
 }
 
 impl Source {
@@ -49,6 +56,7 @@ impl Source {
         match name {
             "unifont" => Some(Source::Unifont),
             "shinonome" => Some(Source::Shinonome),
+            "custom" => Some(Source::Custom),
             _ => None,
         }
     }
@@ -57,6 +65,7 @@ impl Source {
         match self {
             Source::Unifont => "unifont",
             Source::Shinonome => "shinonome",
+            Source::Custom => "custom",
         }
     }
 
@@ -64,6 +73,7 @@ impl Source {
         match self {
             Source::Unifont => UNIFONT_COPYRIGHT,
             Source::Shinonome => SHINONOME_COPYRIGHT,
+            Source::Custom => CUSTOM_COPYRIGHT,
         }
     }
 }
@@ -87,248 +97,186 @@ fn validate_copyright(copyright: &[u8]) -> Result<(), &'static str> {
     }
 }
 
-/// SHA-256 (FIPS 180-4) of `data`, as lowercase hex. Implemented
-/// here with the standard library only, so the builder never depends
-/// on an external `sha256sum` subprocess (whose failure used to be
-/// silently swallowed).
+/// SHA-256 of `data`, as lowercase hex, via the maintained
+/// RustCrypto `sha2` crate (CR09-09; replaces the previous
+/// hand-rolled FIPS 180-4 implementation).
 pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    // Padding: append 0x80, zeros, then the 64-bit big-endian bit length.
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded: Vec<u8> = Vec::with_capacity((data.len() + 72) / 64 * 64);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk_start in (0..padded.len()).step_by(64) {
-        let chunk = &padded[chunk_start..chunk_start + 64];
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
-            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(data);
     let mut out = String::with_capacity(64);
-    for word in h {
-        out.push_str(&format!("{word:08x}"));
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
     }
     out
 }
 
-/// Start index of the value for `"key"` in `text`, after the colon.
-fn json_value_start(text: &str, key: &str) -> Option<usize> {
-    let needle = format!("\"{key}\"");
-    let after_key = text.find(&needle)? + needle.len();
-    let rest = text[after_key..].trim_start();
-    let colon_at = after_key + (text[after_key..].len() - rest.len());
-    let rest = rest.strip_prefix(':')?;
-    let value_at = colon_at + 1 + (rest.len() - rest.trim_start().len());
-    Some(value_at)
+/// Typed provenance manifest emitted by
+/// `tools/bdf_to_kanji_hex.py --manifest` (CR09-04: parsed with
+/// serde_json into this struct; unknown fields are rejected via
+/// `deny_unknown_fields`, missing/type-mismatched fields fail
+/// deserialization, so no hand-rolled string extraction remains).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestInput {
+    file: String,
+    sha256: String,
+    glyphs: i64,
+    role: String,
 }
 
-/// Minimal strict JSON string extraction: fail closed (`None`) on a
-/// missing key, a non-string value, bad escapes or an unterminated
-/// string. Only the manifest fields the builder verifies are read.
-fn extract_json_string(text: &str, key: &str) -> Option<String> {
-    let start = json_value_start(text, key)?;
-    let mut chars = text[start..].chars();
-    if chars.next()? != '"' {
-        return None;
-    }
-    let mut out = String::new();
-    loop {
-        match chars.next()? {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                '/' => out.push('/'),
-                'b' => out.push('\u{8}'),
-                'f' => out.push('\u{c}'),
-                'n' => out.push('\n'),
-                'r' => out.push('\r'),
-                't' => out.push('\t'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    if hex.len() != 4 {
-                        return None;
-                    }
-                    let code = u32::from_str_radix(&hex, 16).ok()?;
-                    out.push(char::from_u32(code)?);
-                }
-                _ => return None,
-            },
-            c if (c as u32) < 0x20 => return None,
-            c => out.push(c),
-        }
-    }
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    format_version: i64,
+    font_name: String,
+    font_version: String,
+    license_id: String,
+    license_text: String,
+    inputs: Vec<ManifestInput>,
+    output_sha256: String,
+    output_lines: i64,
+    format: String,
 }
 
-/// Minimal strict JSON integer extraction: the value must be an
-/// integer token immediately followed by a structural delimiter.
-fn extract_json_int(text: &str, key: &str) -> Option<i64> {
-    let start = json_value_start(text, key)?;
-    let rest = &text[start..];
-    let token_len = rest
-        .find(|c: char| !(c.is_ascii_digit() || c == '-'))
-        .unwrap_or(rest.len());
-    let token = &rest[..token_len];
-    if token.is_empty() || token == "-" {
-        return None;
-    }
-    if !token
-        .strip_prefix('-')
-        .unwrap_or(token)
-        .chars()
-        .all(|c| c.is_ascii_digit())
-    {
-        return None;
-    }
-    token.parse::<i64>().ok()
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Glyph count recorded for one manifest `inputs` entry, matched by
-/// its `role` field within its enclosing object; `None` if absent or
-/// malformed (fail closed).
-fn extract_role_glyphs(text: &str, role: &str) -> Option<i64> {
-    let needle = "\"role\"";
-    for (pos, _) in text.match_indices(needle) {
-        let value = extract_json_string(&text[pos..], "role")?;
-        if value != role {
-            continue;
-        }
-        let obj_start = text[..pos].rfind('{')?;
-        let obj_end = pos + text[pos..].find('}')?;
-        return extract_json_int(&text[obj_start..=obj_end], "glyphs");
-    }
-    None
-}
-
-/// Verify a converter provenance manifest against the input HEX file
-/// before any ROM output is written. See `verify_manifest_with_pin`.
-fn verify_manifest(input_path: &str, manifest_path: &str, strict: bool) -> Result<(), String> {
-    verify_manifest_with_pin(
-        input_path,
-        manifest_path,
-        strict,
-        PINNED_SHINONOME_HEX_SHA256,
-    )
-}
-
-fn verify_manifest_with_pin(
-    input_path: &str,
-    manifest_path: &str,
-    strict: bool,
+/// Verify a provenance manifest against the exact input HEX bytes
+/// that will be parsed (CR09-05: the caller reads the input once;
+/// hashing, verification and parsing all use this same slice).
+///
+/// CR09-03: for the Shinonome source the pinned HEX hash and the
+/// 6879/95/63 input counts are enforced on *every* manifest path,
+/// not only under `--strict`; a self-declared manifest whose
+/// declared hash merely matches a substituted input still fails
+/// the pin.
+fn verify_manifest_bytes(
+    manifest_bytes: &[u8],
+    input_bytes: &[u8],
     pinned_hex_sha256: &str,
 ) -> Result<(), String> {
-    let text = fs::read_to_string(manifest_path)
-        .map_err(|e| format!("manifest: cannot read {manifest_path}: {e}"))?;
-    let font_name = extract_json_string(&text, "font_name")
-        .ok_or_else(|| "manifest font_name missing or malformed".to_string())?;
-    if font_name != EXPECTED_MANIFEST_FONT_NAME {
+    let m: Manifest = serde_json::from_slice(manifest_bytes)
+        .map_err(|e| format!("manifest: invalid JSON or schema: {e}"))?;
+    if m.format_version != EXPECTED_MANIFEST_FORMAT_VERSION {
         return Err(format!(
-            "manifest font_name mismatch: expected {EXPECTED_MANIFEST_FONT_NAME:?}, got {font_name:?}"
+            "manifest format_version mismatch: expected {EXPECTED_MANIFEST_FORMAT_VERSION}, got {}",
+            m.format_version
         ));
     }
-    let license_id = extract_json_string(&text, "license_id")
-        .ok_or_else(|| "manifest license_id missing or malformed".to_string())?;
-    if license_id != EXPECTED_MANIFEST_LICENSE_ID {
+    if m.font_name != EXPECTED_MANIFEST_FONT_NAME {
         return Err(format!(
-            "manifest license_id mismatch: expected {EXPECTED_MANIFEST_LICENSE_ID:?}, got {license_id:?}"
+            "manifest font_name mismatch: expected {EXPECTED_MANIFEST_FONT_NAME:?}, got {:?}",
+            m.font_name
         ));
     }
-    let format_version = extract_json_int(&text, "format_version")
-        .ok_or_else(|| "manifest format_version missing or malformed".to_string())?;
-    if format_version != EXPECTED_MANIFEST_FORMAT_VERSION {
+    if m.license_id != EXPECTED_MANIFEST_LICENSE_ID {
         return Err(format!(
-            "manifest format_version mismatch: expected {EXPECTED_MANIFEST_FORMAT_VERSION}, got {format_version}"
+            "manifest license_id mismatch: expected {EXPECTED_MANIFEST_LICENSE_ID:?}, got {:?}",
+            m.license_id
         ));
     }
-    let declared = extract_json_string(&text, "output_sha256")
-        .ok_or_else(|| "manifest output_sha256 missing or malformed".to_string())?;
-    let input_bytes = fs::read(input_path)
-        .map_err(|e| format!("manifest verification: cannot read input {input_path}: {e}"))?;
-    let actual = sha256_hex(&input_bytes);
-    if declared != actual {
+    if !m.license_text.contains("Public Domain") {
         return Err(format!(
-            "manifest output_sha256 mismatch: manifest declares {declared}, input file hashes to {actual}"
+            "manifest license_text does not state Public Domain basis: {:?}",
+            m.license_text
         ));
     }
-    if strict {
-        if declared != pinned_hex_sha256 {
+    if m.font_version != "0.9.11p1" {
+        return Err(format!(
+            "manifest font_version mismatch: expected \"0.9.11p1\", got {:?}",
+            m.font_version
+        ));
+    }
+    if m.format != "unicode-hex-1bpp-rows" {
+        return Err(format!(
+            "manifest format mismatch: expected \"unicode-hex-1bpp-rows\", got {:?}",
+            m.format
+        ));
+    }
+    if !is_sha256_hex(&m.output_sha256) {
+        return Err("manifest output_sha256 is not 64 lowercase hex chars".to_string());
+    }
+    // Inputs: exactly the three expected roles, each once, with
+    // well-formed hashes and the strict glyph counts (pin path).
+    if m.inputs.len() != EXPECTED_STRICT_INPUT_GLYPHS.len() {
+        return Err(format!(
+            "manifest inputs count mismatch: expected {}, got {}",
+            EXPECTED_STRICT_INPUT_GLYPHS.len(),
+            m.inputs.len()
+        ));
+    }
+    for (role, expected, expected_file) in EXPECTED_STRICT_INPUT_GLYPHS {
+        let mut matches = m.inputs.iter().filter(|i| i.role == role);
+        let entry = matches
+            .next()
+            .ok_or_else(|| format!("manifest inputs missing role {role:?}"))?;
+        if matches.next().is_some() {
+            return Err(format!("manifest inputs duplicate role {role:?}"));
+        }
+        if entry.file != expected_file {
             return Err(format!(
-                "strict pin mismatch: manifest output_sha256 {declared} != pinned PINNED_SHINONOME_HEX_SHA256 {pinned_hex_sha256}"
+                "manifest inputs[{role:?}] file mismatch: expected {expected_file:?}, got {:?}",
+                entry.file
             ));
         }
-        for (role, expected) in EXPECTED_STRICT_INPUT_GLYPHS {
-            let got = extract_role_glyphs(&text, role);
-            if got != Some(expected) {
-                return Err(format!(
-                    "manifest inputs glyphs mismatch for role {role:?}: expected {expected}, got {got:?}"
-                ));
-            }
+        if !is_sha256_hex(&entry.sha256) {
+            return Err(format!(
+                "manifest inputs[{role:?}] sha256 is not 64 lowercase hex chars"
+            ));
+        }
+        if entry.glyphs != expected {
+            return Err(format!(
+                "manifest inputs glyphs mismatch for role {role:?}: expected {expected}, got {}",
+                entry.glyphs
+            ));
         }
     }
+    if m.output_lines != 7037 {
+        return Err(format!(
+            "manifest output_lines mismatch: expected 7037, got {}",
+            m.output_lines
+        ));
+    }
+    let actual = sha256_hex(input_bytes);
+    if m.output_sha256 != actual {
+        return Err(format!(
+            "manifest output_sha256 mismatch: manifest declares {}, input bytes hash to {actual}",
+            m.output_sha256
+        ));
+    }
+    if m.output_sha256 != pinned_hex_sha256 {
+        return Err(format!(
+            "pin mismatch: manifest output_sha256 {} != pinned PINNED_SHINONOME_HEX_SHA256 {pinned_hex_sha256}",
+            m.output_sha256
+        ));
+    }
     Ok(())
+}
+
+/// Write `bytes` to `path` atomically (CR09-11): write to a temp
+/// file in the same directory, flush+sync, then rename over the
+/// destination. On any failure the temp file is removed and a
+/// pre-existing destination is left untouched.
+fn write_atomic(path: &str, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = format!("{path}.tmp{}", process::id());
+    let result = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Parse full argv (including program name at index 0).
@@ -409,9 +357,11 @@ fn parse_args(args: &[String]) -> Result<(String, String, Source, Option<String>
     ))
 }
 
-fn parse_unifont_hex(path: &str) -> BTreeMap<u32, Vec<u8>> {
-    let text = fs::read_to_string(path).unwrap_or_else(|e| {
-        eprintln!("failed to read font hex: {e}");
+fn parse_unifont_hex(input_bytes: &[u8]) -> BTreeMap<u32, Vec<u8>> {
+    // CR09-05: parse from the same in-memory bytes that were
+    // hashed/verified; the input path is never re-read.
+    let text = std::str::from_utf8(input_bytes).unwrap_or_else(|e| {
+        eprintln!("failed to read font hex: not valid UTF-8: {e}");
         process::exit(1);
     });
     let mut map = BTreeMap::new();
@@ -657,7 +607,7 @@ fn main() {
                 .map(String::as_str)
                 .unwrap_or("kanji-rom-builder");
             eprintln!(
-                "usage: {} <unifont.hex> <output.bin> [--source unifont|shinonome] [--manifest <path> [--strict]]",
+                "usage: {} <unifont.hex> <output.bin> [--source unifont|shinonome|custom] [--manifest <path> [--strict]]",
                 prog
             );
             process::exit(code);
@@ -668,15 +618,27 @@ fn main() {
         eprintln!("error: {e}");
         process::exit(1);
     }
-    // CR-01: with --manifest, verify provenance against the input HEX
-    // before any output is written; a mismatch exits 1 by name.
+    // CR09-05 (TOCTOU): read the input HEX exactly once. Hashing,
+    // manifest verification and parsing all use this same byte
+    // slice; the input path is never re-read afterwards.
+    let input_bytes = fs::read(&input_path).unwrap_or_else(|e| {
+        eprintln!("failed to read font hex: {e}");
+        process::exit(1);
+    });
+    let _ = strict; // pin+counts are always enforced for Shinonome (CR09-03)
     if let Some(manifest_path) = &manifest_path {
-        if let Err(e) = verify_manifest(&input_path, manifest_path, strict) {
+        let manifest_bytes = fs::read(manifest_path).unwrap_or_else(|e| {
+            eprintln!("error: manifest: cannot read {manifest_path}: {e}");
+            process::exit(1);
+        });
+        if let Err(e) =
+            verify_manifest_bytes(&manifest_bytes, &input_bytes, PINNED_SHINONOME_HEX_SHA256)
+        {
             eprintln!("error: {e}");
             process::exit(1);
         }
     }
-    let font = parse_unifont_hex(&input_path);
+    let font = parse_unifont_hex(&input_bytes);
     if let Err(e) = reject_empty_font(font.len()) {
         eprintln!("error: {e}");
         process::exit(1);
@@ -782,7 +744,9 @@ fn main() {
         rom[cstart + copyright.len()] = 0;
     }
 
-    fs::write(&output_path, &rom).unwrap_or_else(|e| {
+    // CR09-11: atomic replace; a failed write preserves any
+    // pre-existing output file.
+    write_atomic(&output_path, &rom).unwrap_or_else(|e| {
         eprintln!("failed to write rom: {e}");
         process::exit(1);
     });
@@ -883,7 +847,7 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push("kanji-builder-nonascii-test.hex");
         std::fs::write(&path, format!("0041:{glyph}\n")).unwrap();
-        let map = parse_unifont_hex(path.to_str().unwrap());
+        let map = parse_unifont_hex(&std::fs::read(&path).unwrap());
         let _ = std::fs::remove_file(&path);
         assert!(map.is_empty());
     }
@@ -892,7 +856,7 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push("kanji-builder-empty-test.hex");
         std::fs::write(&path, "").unwrap();
-        let map = parse_unifont_hex(path.to_str().unwrap());
+        let map = parse_unifont_hex(&std::fs::read(&path).unwrap());
         let _ = std::fs::remove_file(&path);
         assert!(map.is_empty());
         assert!(reject_empty_font(map.len()).is_err());
@@ -902,7 +866,7 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push("kanji-builder-allinvalid-test.hex");
         std::fs::write(&path, "# comment\nnot-a-glyph\nZZZZ:00\n0041:xyz\n").unwrap();
-        let map = parse_unifont_hex(path.to_str().unwrap());
+        let map = parse_unifont_hex(&std::fs::read(&path).unwrap());
         let _ = std::fs::remove_file(&path);
         assert!(map.is_empty());
         assert!(reject_empty_font(map.len()).is_err());
@@ -915,7 +879,7 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push("kanji-builder-wrongsize-test.hex");
         std::fs::write(&path, format!("0041:{}\n", "00".repeat(32))).unwrap();
-        let map = parse_unifont_hex(path.to_str().unwrap());
+        let map = parse_unifont_hex(&std::fs::read(&path).unwrap());
         let _ = std::fs::remove_file(&path);
         assert_eq!(map.len(), 1);
         assert!(reject_empty_font(map.len()).is_ok());
@@ -927,7 +891,7 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push("kanji-builder-partial-test.hex");
         std::fs::write(&path, format!("garbage\n0041:{}\n", "00".repeat(16))).unwrap();
-        let map = parse_unifont_hex(path.to_str().unwrap());
+        let map = parse_unifont_hex(&std::fs::read(&path).unwrap());
         let _ = std::fs::remove_file(&path);
         assert_eq!(map.len(), 1);
         assert!(reject_empty_font(map.len()).is_ok());
@@ -1258,6 +1222,44 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         // 56-byte FIPS example: padding spills into a second block.
+        // Block-boundary lengths cross-checked against an external
+        // implementation (Python hashlib) (CR09-09).
+        for (n, expected) in [
+            (
+                55,
+                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+            ),
+            (
+                56,
+                "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+            ),
+            (
+                63,
+                "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+            ),
+            (
+                64,
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
+                65,
+                "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0",
+            ),
+            (
+                119,
+                "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb",
+            ),
+            (
+                120,
+                "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c",
+            ),
+            (
+                1000,
+                "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3",
+            ),
+        ] {
+            assert_eq!(sha256_hex(&vec![b'a'; n]), expected, "len {n}");
+        }
         assert_eq!(
             sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
@@ -1439,21 +1441,12 @@ mod tests {
         format_version: i64,
         glyphs: [i64; 3],
     ) -> String {
+        let h0 = "0".repeat(64);
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
         format!(
-            "{{\"format_version\": {format_version}, \"font_name\": \"{font_name}\", \"font_version\": \"0.9.11p1\", \"license_id\": \"{license_id}\", \"license_text\": \"synthetic\", \"inputs\": [{{\"file\": \"shnmk16.bdf\", \"sha256\": \"00\", \"glyphs\": {}, \"role\": \"full\"}}, {{\"file\": \"shnm8x16a.bdf\", \"sha256\": \"11\", \"glyphs\": {}, \"role\": \"half-ascii\"}}, {{\"file\": \"shnm8x16r.bdf\", \"sha256\": \"22\", \"glyphs\": {}, \"role\": \"half-katakana\"}}], \"output_sha256\": \"{output_sha256}\", \"output_lines\": 7037, \"format\": \"unicode-hex-1bpp-rows\"}}",
+            "{{\"format_version\": {format_version}, \"font_name\": \"{font_name}\", \"font_version\": \"0.9.11p1\", \"license_id\": \"{license_id}\", \"license_text\": \"effectively Public Domain (synthetic test)\", \"inputs\": [{{\"file\": \"shnmk16.bdf\", \"sha256\": \"{h0}\", \"glyphs\": {}, \"role\": \"full\"}}, {{\"file\": \"shnm8x16a.bdf\", \"sha256\": \"{h1}\", \"glyphs\": {}, \"role\": \"half-ascii\"}}, {{\"file\": \"shnm8x16r.bdf\", \"sha256\": \"{h2}\", \"glyphs\": {}, \"role\": \"half-katakana\"}}], \"output_sha256\": \"{output_sha256}\", \"output_lines\": 7037, \"format\": \"unicode-hex-1bpp-rows\"}}",
             glyphs[0], glyphs[1], glyphs[2]
-        )
-    }
-    fn write_manifest_pair(tag: &str, hex_bytes: &[u8], manifest: &str) -> (String, String) {
-        let mut hex_path = std::env::temp_dir();
-        hex_path.push(format!("kanji-builder-{tag}.hex"));
-        std::fs::write(&hex_path, hex_bytes).unwrap();
-        let mut manifest_path = std::env::temp_dir();
-        manifest_path.push(format!("kanji-builder-{tag}.json"));
-        std::fs::write(&manifest_path, manifest).unwrap();
-        (
-            hex_path.to_str().unwrap().to_string(),
-            manifest_path.to_str().unwrap().to_string(),
         )
     }
     #[test]
@@ -1467,10 +1460,10 @@ mod tests {
             1,
             [6879, 95, 63],
         );
-        let (hex_path, manifest_path) = write_manifest_pair("manifest-ok", hex_bytes, &good);
-        assert!(verify_manifest(&hex_path, &manifest_path, false).is_ok());
-        // Tampered output_sha256 (accepted by the bare --source flag
-        // before CR-01): must now be rejected by name.
+        // Pin injected == actual hash: the only way the Shinonome
+        // path passes (CR09-03: pin is always enforced).
+        assert!(verify_manifest_bytes(good.as_bytes(), hex_bytes, &good_sha).is_ok());
+        // Tampered declared hash: rejected by name even before pin.
         let tampered = synthetic_manifest(
             &sha256_hex(b"different"),
             "Shinonome Gothic 16",
@@ -1478,13 +1471,24 @@ mod tests {
             1,
             [6879, 95, 63],
         );
-        let (_h, m) = write_manifest_pair("manifest-tampered", hex_bytes, &tampered);
-        let err = verify_manifest(&hex_path, &m, false).unwrap_err();
+        let err = verify_manifest_bytes(tampered.as_bytes(), hex_bytes, &good_sha).unwrap_err();
         assert!(err.contains("output_sha256 mismatch"), "{err}");
+        // Correctly self-declared hash of a substituted input still
+        // fails the pin (forged-manifest / arbitrary-font case).
+        let fake_hex = b"0041:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\n";
+        let fake_sha = sha256_hex(fake_hex);
+        let forged = synthetic_manifest(
+            &fake_sha,
+            "Shinonome Gothic 16",
+            "PublicDomain-Shinonome",
+            1,
+            [6879, 95, 63],
+        );
+        let err = verify_manifest_bytes(forged.as_bytes(), fake_hex, &good_sha).unwrap_err();
+        assert!(err.contains("pin mismatch"), "{err}");
         // Wrong font_name / license_id / format_version.
-        for (tag, manifest, needle) in [
+        for (manifest, needle) in [
             (
-                "manifest-bad-font",
                 synthetic_manifest(
                     &good_sha,
                     "Unifont",
@@ -1495,12 +1499,10 @@ mod tests {
                 "font_name mismatch",
             ),
             (
-                "manifest-bad-license",
                 synthetic_manifest(&good_sha, "Shinonome Gothic 16", "MIT", 1, [6879, 95, 63]),
                 "license_id mismatch",
             ),
             (
-                "manifest-bad-version",
                 synthetic_manifest(
                     &good_sha,
                     "Shinonome Gothic 16",
@@ -1510,33 +1512,13 @@ mod tests {
                 ),
                 "format_version mismatch",
             ),
-            ("manifest-empty", "{}".to_string(), "missing or malformed"),
+            ("{}".to_string(), "invalid JSON or schema"),
+            ("not json".to_string(), "invalid JSON or schema"),
         ] {
-            let (_h, m) = write_manifest_pair(tag, hex_bytes, &manifest);
-            let err = verify_manifest(&hex_path, &m, false).unwrap_err();
-            assert!(err.contains(needle), "{tag}: {err}");
+            let err = verify_manifest_bytes(manifest.as_bytes(), hex_bytes, &good_sha).unwrap_err();
+            assert!(err.contains(needle), "{needle}: {err}");
         }
-        let _ = std::fs::remove_file(&hex_path);
-        let _ = std::fs::remove_file(&manifest_path);
-    }
-    #[test]
-    fn manifest_strict_pin_and_counts() {
-        let hex_bytes = b"synthetic hex content for strict tests\n";
-        let good_sha = sha256_hex(hex_bytes);
-        // Strict against the real pin: synthetic HEX cannot match it.
-        let good = synthetic_manifest(
-            &good_sha,
-            "Shinonome Gothic 16",
-            "PublicDomain-Shinonome",
-            1,
-            [6879, 95, 63],
-        );
-        let (hex_path, manifest_path) = write_manifest_pair("strict-pin", hex_bytes, &good);
-        let err = verify_manifest(&hex_path, &manifest_path, true).unwrap_err();
-        assert!(err.contains("strict pin mismatch"), "{err}");
-        // Strict ok path with a matching pin (injected for the test).
-        assert!(verify_manifest_with_pin(&hex_path, &manifest_path, true, &good_sha).is_ok());
-        // Wrong per-role glyph counts rejected under strict.
+        // Wrong per-role glyph counts rejected (always, CR09-03).
         let bad_counts = synthetic_manifest(
             &good_sha,
             "Shinonome Gothic 16",
@@ -1544,10 +1526,70 @@ mod tests {
             1,
             [1, 2, 3],
         );
-        let (_h, m) = write_manifest_pair("strict-counts", hex_bytes, &bad_counts);
-        let err = verify_manifest_with_pin(&hex_path, &m, true, &good_sha).unwrap_err();
+        let err = verify_manifest_bytes(bad_counts.as_bytes(), hex_bytes, &good_sha).unwrap_err();
         assert!(err.contains("glyphs mismatch for role"), "{err}");
-        // Non-strict mode does not enforce pin or counts.
-        assert!(verify_manifest(&hex_path, &m, false).is_ok());
+        // Duplicate JSON key rejected by the typed parser (CR09-04).
+        let dup_key = good.replacen(
+            "\"font_name\": \"Shinonome Gothic 16\"",
+            "\"font_name\": \"Shinonome Gothic 16\", \"font_name\": \"Unifont\"",
+            1,
+        );
+        let err = verify_manifest_bytes(dup_key.as_bytes(), hex_bytes, &good_sha).unwrap_err();
+        assert!(err.contains("invalid JSON or schema"), "{err}");
+        // Unknown field rejected (deny_unknown_fields).
+        let extra = good.replacen(
+            "\"format_version\": 1",
+            "\"format_version\": 1, \"surprise_extra\": true",
+            1,
+        );
+        let err = verify_manifest_bytes(extra.as_bytes(), hex_bytes, &good_sha).unwrap_err();
+        assert!(err.contains("invalid JSON or schema"), "{err}");
+        // Duplicate role rejected.
+        let dup_role = good.replace("\"role\": \"half-ascii\"", "\"role\": \"full\"");
+        let err = verify_manifest_bytes(dup_role.as_bytes(), hex_bytes, &good_sha).unwrap_err();
+        assert!(err.contains("duplicate role"), "{err}");
+        // Malformed declared hash format rejected.
+        let bad_hash = synthetic_manifest(
+            "XYZ",
+            "Shinonome Gothic 16",
+            "PublicDomain-Shinonome",
+            1,
+            [6879, 95, 63],
+        );
+        let err = verify_manifest_bytes(bad_hash.as_bytes(), hex_bytes, &good_sha).unwrap_err();
+        assert!(err.contains("not 64 lowercase hex"), "{err}");
+    }
+    #[test]
+    fn custom_source_selector_and_copyright() {
+        assert_eq!(select_source(Some("custom")), Some(Source::Custom));
+        assert_eq!(Source::Custom.name(), "custom");
+        assert_eq!(
+            Source::Custom.copyright(),
+            b"Kanji ROM generated from custom font (check licence)"
+        );
+        // Custom without manifest parses; custom with manifest is
+        // rejected at parse level (manifest is Shinonome-only).
+        assert_eq!(
+            parse_args(&argv(&["prog", "--source", "custom", "in.hex", "out.bin"])),
+            Ok((
+                "in.hex".to_string(),
+                "out.bin".to_string(),
+                Source::Custom,
+                None,
+                false
+            ))
+        );
+        assert_eq!(
+            parse_args(&argv(&[
+                "prog",
+                "--source",
+                "custom",
+                "--manifest",
+                "m.json",
+                "in.hex",
+                "out.bin"
+            ])),
+            Err(2)
+        );
     }
 }

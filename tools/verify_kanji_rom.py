@@ -74,6 +74,21 @@ FULL_COUNT = 7148
 HALF_GLYPH_BYTES = 64  # 8x16, 4bpp
 FULL_GLYPH_BYTES = 128  # 16x16, 4bpp
 SLOTS_PER_KU = 94
+CHUNK_SIZE = 0xE1E7F
+HEADER_LENGTH = 0x84
+SHINONOME_COPYRIGHT = b"Kanji ROM generated from Shinonome 16 (Public Domain)"
+# (offset-from-CHUNK_START, expected u32 BE) — layout documented in
+# kanji-rom-builder write_jfnt_header (experimental JFNT layout).
+EXPECTED_HEADER_FIELDS = [
+    (0x04, CHUNK_SIZE), (0x08, 0), (0x0C, HEADER_LENGTH), (0x10, 0),
+    (0x14, 1), (0x18, 0), (0x1C, 16), (0x20, 16), (0x24, 4), (0x28, 4),
+    (0x2C, 0), (0x30, 0x20), (0x34, 0xDF), (0x38, 0x8140),
+    (0x3C, 0xEAFC), (0x40, 159), (0x44, 7148), (0x48, 0), (0x4C, 0),
+    (0x50, 0), (0x54, 0), (0x58, 0x84), (0x5C, 0x2844),
+    (0x60, COPYRIGHT_OFFSET), (0x64, 0), (0x68, 0x07C90C0A),
+    (0x6C, 0), (0x70, 0),
+]
+RESERVED_HEADER_OFFSETS = [0x08, 0x10, 0x18, 0x2C, 0x48, 0x4C, 0x50, 0x54, 0x64, 0x6C, 0x70]
 
 
 def ku_ten_to_sjis(ku: int, ten: int) -> bytes:
@@ -170,80 +185,261 @@ class BdfGlyph:
 
 
 def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
-    """Parse BDF CHAR records; structural problems become failures."""
+    """Parse BDF CHAR records strictly (CR09-08).
+
+    Independent reimplementation (not shared with the converter):
+    strict UTF-8, exact first-token keywords, required/duplicate
+    attribute checks, CHARS count, frame structure and the
+    BBX == FONTBOUNDINGBOX contract when declared. Structural
+    problems become named failures; parsing recovers where safe.
+    """
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        raw_bytes = path.read_bytes()
     except OSError as exc:
         failures.append(f"[bdf] cannot read {path}: {exc}")
         return []
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        failures.append(
+            f"[bdf] {path.name}: invalid UTF-8 at byte offset {exc.start}"
+        )
+        return []
     glyphs: list[BdfGlyph] = []
     current: BdfGlyph | None = None
+    seen: set[str] = set()
     in_bitmap = False
+    seen_bitmap = False
+    chars_declared: int | None = None
+    font_bbox: tuple[int, int, int, int] | None = None
+    started = False
+    ended = False
 
     def label(g: BdfGlyph) -> str:
         enc = "?" if g.encoding is None else str(g.encoding)
         return f"{g.name or '<unnamed>'} (ENCODING {enc}) in {path.name}"
 
-    for raw in text.splitlines():
+    lines = text.splitlines()
+    for lineno, raw in enumerate(lines, start=1):
         line = raw.strip()
-        if line.startswith("STARTCHAR"):
+        if ended:
+            if line:
+                failures.append(
+                    f"[bdf] {path.name} line {lineno}: content after ENDFONT"
+                )
+            continue
+        tokens = line.split()
+        keyword = tokens[0] if tokens else ""
+        if not started:
+            if not line:
+                continue
+            if keyword == "STARTFONT":
+                started = True
+                continue
+            failures.append(
+                f"[bdf] {path.name} line {lineno}: first record is not"
+                f" STARTFONT: {line!r}"
+            )
+            started = True
+            # fall through to process this line as a normal record
+        if keyword == "STARTCHAR":
             if current is not None:
                 failures.append(
                     f"[bdf] glyph {label(current)}: STARTCHAR before ENDCHAR"
                 )
-            parts = line.split(None, 1)
-            current = BdfGlyph(name=parts[1].strip() if len(parts) == 2 else "")
+            current = BdfGlyph(
+                name=tokens[1] if len(tokens) == 2 else ""
+            )
+            seen = set()
             in_bitmap = False
+            seen_bitmap = False
             continue
-        if line == "ENDCHAR":
-            if current is not None:
-                glyphs.append(current)
+        if keyword == "ENDCHAR" and len(tokens) == 1:
+            if current is None:
+                failures.append(
+                    f"[bdf] {path.name} line {lineno}: ENDCHAR without STARTCHAR"
+                )
+                continue
+            for required, present in (
+                ("ENCODING", current.encoding is not None),
+                ("DWIDTH", current.dwidth is not None),
+                ("BBX", current.bbx is not None),
+                ("BITMAP", seen_bitmap),
+            ):
+                if not present:
+                    failures.append(
+                        f"[bdf] glyph {label(current)}: missing {required}"
+                    )
+            if (
+                font_bbox is not None
+                and current.bbx is not None
+                and current.bbx != font_bbox
+            ):
+                failures.append(
+                    f"[bdf] glyph {label(current)}: BBX {current.bbx} !="
+                    f" FONTBOUNDINGBOX {font_bbox}"
+                )
+            glyphs.append(current)
             current = None
             in_bitmap = False
             continue
+        if keyword == "ENDFONT" and len(tokens) == 1:
+            if current is not None:
+                failures.append(
+                    f"[bdf] glyph {label(current)}: ENDFONT inside glyph"
+                )
+                current = None
+            ended = True
+            continue
         if current is None:
+            if keyword == "CHARS":
+                if chars_declared is not None:
+                    failures.append(f"[bdf] {path.name}: duplicate CHARS")
+                elif len(tokens) != 2:
+                    failures.append(f"[bdf] {path.name} line {lineno}: malformed CHARS")
+                else:
+                    try:
+                        chars_declared = int(tokens[1])
+                    except ValueError:
+                        failures.append(f"[bdf] {path.name} line {lineno}: malformed CHARS")
+            elif keyword == "FONTBOUNDINGBOX":
+                if font_bbox is not None:
+                    failures.append(f"[bdf] {path.name}: duplicate FONTBOUNDINGBOX")
+                elif len(tokens) != 5:
+                    failures.append(f"[bdf] {path.name} line {lineno}: malformed FONTBOUNDINGBOX")
+                else:
+                    try:
+                        font_bbox = tuple(int(t) for t in tokens[1:])  # type: ignore[assignment]
+                    except ValueError:
+                        failures.append(f"[bdf] {path.name} line {lineno}: malformed FONTBOUNDINGBOX")
+            elif keyword in ("ENCODING", "DWIDTH", "BBX", "BITMAP"):
+                failures.append(
+                    f"[bdf] {path.name} line {lineno}: {keyword} outside a glyph"
+                )
             continue
         if in_bitmap:
-            if line:
+            if not line:
+                failures.append(
+                    f"[bdf] glyph {label(current)}: blank line inside BITMAP"
+                )
+            else:
                 current.rows.append(line)
             continue
-        if line == "BITMAP":
+        if keyword == "BITMAP" and len(tokens) == 1:
+            if "BITMAP" in seen:
+                failures.append(f"[bdf] glyph {label(current)}: duplicate BITMAP")
+            seen.add("BITMAP")
+            seen_bitmap = True
             in_bitmap = True
-        elif line.startswith("ENCODING"):
-            parts = line.split()
-            value = None
-            if len(parts) == 2:
-                try:
-                    value = int(parts[1])
-                except ValueError:
-                    value = None
-            if value is None:
-                failures.append(
-                    f"[bdf] glyph {label(current)}: malformed ENCODING {line!r}"
-                )
+        elif keyword == "ENCODING":
+            if "ENCODING" in seen:
+                failures.append(f"[bdf] glyph {label(current)}: duplicate ENCODING")
+            seen.add("ENCODING")
+            if len(tokens) != 2:
+                failures.append(f"[bdf] glyph {label(current)}: malformed ENCODING {line!r}")
             else:
-                current.encoding = value
-        elif line.startswith("DWIDTH") or line.startswith("BBX"):
-            keyword = line.split(None, 1)[0]
+                try:
+                    current.encoding = int(tokens[1])
+                except ValueError:
+                    failures.append(f"[bdf] glyph {label(current)}: malformed ENCODING {line!r}")
+        elif keyword in ("DWIDTH", "BBX"):
             count = 2 if keyword == "DWIDTH" else 4
-            parts = line.split()
-            values = None
-            if len(parts) == count + 1:
-                try:
-                    values = tuple(int(p) for p in parts[1:])
-                except ValueError:
-                    values = None
-            if values is None:
-                failures.append(
-                    f"[bdf] glyph {label(current)}: malformed {keyword} {line!r}"
-                )
-            elif keyword == "DWIDTH":
-                current.dwidth = (values[0], values[1])
+            if keyword in seen:
+                failures.append(f"[bdf] glyph {label(current)}: duplicate {keyword}")
+            seen.add(keyword)
+            if len(tokens) != count + 1:
+                failures.append(f"[bdf] glyph {label(current)}: malformed {keyword} {line!r}")
             else:
-                current.bbx = values  # type: ignore[assignment]
+                try:
+                    values = tuple(int(t) for t in tokens[1:])
+                except ValueError:
+                    failures.append(f"[bdf] glyph {label(current)}: malformed {keyword} {line!r}")
+                else:
+                    if keyword == "DWIDTH":
+                        current.dwidth = (values[0], values[1])
+                    else:
+                        current.bbx = values  # type: ignore[assignment]
     if current is not None:
         failures.append(f"[bdf] glyph {label(current)}: unterminated record")
+    if not ended:
+        failures.append(f"[bdf] {path.name}: missing ENDFONT")
+    if chars_declared is None:
+        failures.append(f"[bdf] {path.name}: missing CHARS declaration")
+    elif chars_declared != len(glyphs):
+        failures.append(
+            f"[bdf] {path.name}: CHARS declares {chars_declared} but"
+            f" {len(glyphs)} glyphs parsed"
+        )
     return glyphs
+
+
+def verify_jfnt_header(rom: bytes, failures: list[str], strict: bool) -> str:
+    """Validate JFNT header fields + (strict) copyright string.
+
+    Returns the copyright text found (for the summary line).
+    Field expectations are the documented experimental layout in
+    the builder's write_jfnt_header, re-derived here.
+    """
+    def u32(off: int) -> int:
+        return int.from_bytes(rom[off:off + 4], "big")
+
+    text = ""
+    if len(rom) < CHUNK_START + HEADER_LENGTH:
+        failures.append("[jfnt] ROM too short for JFNT header")
+        return text
+    if rom[CHUNK_START:CHUNK_START + 4] != b"JFNT":
+        failures.append(
+            f"[jfnt] magic missing at 0x{CHUNK_START:04X}:"
+            f" got {rom[CHUNK_START:CHUNK_START + 4]!r}"
+        )
+    for off, expected in EXPECTED_HEADER_FIELDS:
+        got = u32(CHUNK_START + off)
+        if got != expected:
+            failures.append(
+                f"[jfnt] header field @0x{off:02X}: got {got}"
+                f" (0x{got:X}), expected {expected} (0x{expected:X})"
+            )
+    # Derived consistency: regions tile without overlap.
+    off_h = u32(CHUNK_START + 0x58)
+    off_z = u32(CHUNK_START + 0x5C)
+    off_c = u32(CHUNK_START + 0x60)
+    chunk_size = u32(CHUNK_START + 0x04)
+    if off_h + HALF_COUNT * HALF_GLYPH_BYTES != off_z:
+        failures.append("[jfnt] half bitmap region does not end at offsetZbitmap")
+    if off_z + FULL_COUNT * FULL_GLYPH_BYTES != off_c:
+        failures.append("[jfnt] full bitmap region does not end at offsetCopyright")
+    if HEADER_LENGTH != off_h:
+        failures.append("[jfnt] headerLength != offsetHbitmap")
+    if CHUNK_START + chunk_size > len(rom):
+        failures.append("[jfnt] chunk extends beyond ROM size")
+    if off_c >= chunk_size:
+        failures.append("[jfnt] offsetCopyright outside chunk")
+    # Prefix before the chunk is unused builder space: must be zero.
+    if any(rom[:CHUNK_START]):
+        failures.append("[jfnt] nonzero bytes before JFNT chunk (0x00..0x84)")
+    # Copyright string.
+    cstart = CHUNK_START + COPYRIGHT_OFFSET
+    chunk_end = CHUNK_START + CHUNK_SIZE
+    if cstart + len(SHINONOME_COPYRIGHT) + 1 > chunk_end:
+        failures.append("[copyright] expected string does not fit chunk")
+    elif strict:
+        got = rom[cstart:cstart + len(SHINONOME_COPYRIGHT)]
+        if got != SHINONOME_COPYRIGHT:
+            failures.append(
+                f"[copyright] strict Shinonome string mismatch:"
+                f" got {got!r}, expected {SHINONOME_COPYRIGHT!r}"
+            )
+        if rom[cstart + len(SHINONOME_COPYRIGHT)] != 0:
+            failures.append("[copyright] missing NUL terminator after string")
+        tail = rom[cstart + len(SHINONOME_COPYRIGHT) + 1:chunk_end]
+        if any(tail):
+            failures.append("[copyright] nonzero bytes in chunk tail after copyright")
+        text = SHINONOME_COPYRIGHT.decode("ascii")
+    else:
+        end = rom.find(b"\x00", cstart, chunk_end)
+        if end != -1:
+            text = rom[cstart:end].decode("ascii", errors="replace")
+    return text
 
 
 @dataclass
@@ -412,9 +608,12 @@ def build_expected(
 def parse_hex_file(path: Path, failures: list[str]) -> tuple[dict[int, str], int]:
     """HEX file -> {codepoint: uppercase hex}, plus physical line count."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_bytes().decode("utf-8")
     except OSError as exc:
         failures.append(f"[hex] cannot read {path}: {exc}")
+        return {}, 0
+    except UnicodeDecodeError as exc:
+        failures.append(f"[hex] {path.name}: invalid UTF-8 at byte offset {exc.start}")
         return {}, 0
     result: dict[int, str] = {}
     line_count = 0
@@ -608,12 +807,11 @@ def main(argv: list[str] | None = None) -> int:
             f"[rom] ROM too short ({len(rom)} bytes) to contain all glyph"
             f" slots (need {FULL_START + FULL_COUNT * FULL_GLYPH_BYTES})"
         )
+    copyright_text = ""
     if rom_ok:
-        if rom[CHUNK_START:CHUNK_START + 4] != b"JFNT":
-            failures.append(
-                f"[rom] JFNT magic missing at 0x{CHUNK_START:04X}:"
-                f" got {rom[CHUNK_START:CHUNK_START + 4]!r}"
-            )
+        copyright_text = verify_jfnt_header(
+            rom, failures, strict=args.strict_shinonome
+        )
         for slot in sorted(full_slots):
             glyph, off = full_slots[slot]
             want = expand_1bpp_to_4bpp(glyph.bitmap, 16)
@@ -686,15 +884,8 @@ def main(argv: list[str] | None = None) -> int:
                         f" (@0x{off:05X}): ku{ku} ten{ten} must be zero"
                     )
 
-    # Informational copyright string (provenance itself is out of scope).
-    copyright_text = ""
-    cstart = CHUNK_START + COPYRIGHT_OFFSET
-    if len(rom) > cstart:
-        end = rom.find(b"\x00", cstart)
-        if end == -1:
-            end = min(len(rom), cstart + 64)
-        raw = rom[cstart:end]
-        copyright_text = raw.decode("ascii", errors="replace")
+    # Copyright string: strict-checked inside verify_jfnt_header
+    # when --strict-shinonome; informational otherwise.
 
     # Summary (always printed; failures follow).
     print(f"bdf full: {counts['full']}")

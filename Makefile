@@ -164,7 +164,22 @@ test-biosdevkit-strict: $(TARGET).bin $(TARGET).elf
 # needs tools/verify_kanji_rom.py.  On a tree without them these targets
 # fail loudly at the converter/builder/verifier step.
 SHINONOME_URL ?= http://openlab.jp/efont/dist/shinonome/shinonome-0.9.11p1.tar.bz2
+# Optional HTTPS mirror, tried only if the primary download fails.
+# (Unverified from the Round-10 dev host: https://openlab.jp returned
+# no response there, HTTP responded 200. Set explicitly if you have a
+# reachable mirror; the SHA-256 below is enforced either way.)
+SHINONOME_URL_HTTPS ?=
+# Optional local archive: when set and $(KANJI_ARCHIVE) is absent, the
+# tarball is copied from this path instead of downloading (still
+# SHA-256-verified before use).
+SHINONOME_ARCHIVE_LOCAL ?=
 SHINONOME_SHA256 := 95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f
+# CR09-01: expected output hashes, ENFORCED by kanji-rom. Changing
+# these requires recorded justification (byte range, glyph/license
+# impact, independent verification + review) — never edit them merely
+# to make a build pass.
+EXPECTED_HEX_SHA256 := 9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764
+EXPECTED_ROM_SHA256 := 19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2
 KANJI_DIR ?= $(BUILD)/kanji-font
 KANJI_ARCHIVE := $(KANJI_DIR)/shinonome-0.9.11p1.tar.bz2
 KANJI_EXTRACT_DIR := $(KANJI_DIR)/shinonome-0.9.11
@@ -185,13 +200,28 @@ $(KANJI_DIR):
 # are reported distinctly; either aborts the build.
 kanji-font: | $(KANJI_DIR)
 	@if [ -f "$(KANJI_ARCHIVE)" ]; then \
-	    echo "kanji-font: reusing existing $(KANJI_ARCHIVE)"; \
+	    echo "kanji-font: reusing cached $(KANJI_ARCHIVE) (verified below)"; \
+	elif [ -n "$(SHINONOME_ARCHIVE_LOCAL)" ]; then \
+	    echo "kanji-font: copying local archive $(SHINONOME_ARCHIVE_LOCAL)"; \
+	    cp "$(SHINONOME_ARCHIVE_LOCAL)" "$(KANJI_ARCHIVE).tmp" || { \
+	        echo "error: kanji font LOCAL COPY failed from $(SHINONOME_ARCHIVE_LOCAL)" >&2; \
+	        rm -f "$(KANJI_ARCHIVE).tmp"; exit 1; }; \
+	    mv "$(KANJI_ARCHIVE).tmp" "$(KANJI_ARCHIVE)"; \
 	else \
 	    curl --fail --silent --show-error --max-time 120 \
 	        -o "$(KANJI_ARCHIVE).tmp" "$(SHINONOME_URL)" || { \
 	        rc=$$?; \
-	        echo "error: kanji font DOWNLOAD failed (curl exit $$rc) from $(SHINONOME_URL)" >&2; \
-	        rm -f "$(KANJI_ARCHIVE).tmp"; exit $$rc; }; \
+	        if [ -n "$(SHINONOME_URL_HTTPS)" ]; then \
+	            echo "warning: primary DOWNLOAD failed (curl exit $$rc); trying HTTPS mirror" >&2; \
+	            curl --fail --silent --show-error --max-time 120 \
+	                -o "$(KANJI_ARCHIVE).tmp" "$(SHINONOME_URL_HTTPS)" || { \
+	                rc2=$$?; \
+	                echo "error: kanji font DOWNLOAD failed (primary curl exit $$rc, HTTPS mirror curl exit $$rc2)" >&2; \
+	                rm -f "$(KANJI_ARCHIVE).tmp"; exit $$rc2; }; \
+	        else \
+	            echo "error: kanji font DOWNLOAD failed (curl exit $$rc) from $(SHINONOME_URL)" >&2; \
+	            rm -f "$(KANJI_ARCHIVE).tmp"; exit $$rc; \
+	        fi; }; \
 	    mv "$(KANJI_ARCHIVE).tmp" "$(KANJI_ARCHIVE)"; \
 	fi
 	@printf '%s  %s\n' '$(SHINONOME_SHA256)' '$(KANJI_ARCHIVE)' | sha256sum -c - || { \
@@ -204,12 +234,9 @@ kanji-font: | $(KANJI_DIR)
 	   "$(KANJI_EXTRACT_DIR)/bdf/shnm8x16r.bdf" \
 	   "$(KANJI_DIR)/"
 
-# Convert + build the official ROM, then check its size and print the
-# hashes.  The ROM hash is printed for the record (docs/KANJI.md lists
-# the observed reference values) but NOT enforced here: reproducibility
-# is enforced by kanji-rom-repro comparing two independent builds, and
-# content correctness by verify-kanji-rom.  Hashes are computed by this
-# Makefile with sha256sum, never parsed from builder output.
+# Convert + build the official ROM, then enforce size AND the
+# expected HEX/ROM SHA-256 values (CR09-01).  Hashes are computed by
+# this Makefile with sha256sum, never parsed from builder output.
 kanji-rom: kanji-font
 	python3 tools/bdf_to_kanji_hex.py \
 	    --full $(KANJI_BDF_FULL) \
@@ -223,6 +250,15 @@ kanji-rom: kanji-font
 	@test "$$(wc -c < "$(KANJI_ROM)" | tr -d ' ')" = "$(KANJI_ROM_SIZE)" || { \
 	    echo "error: kanji ROM size mismatch for $(KANJI_ROM) (expected $(KANJI_ROM_SIZE) bytes)" >&2; \
 	    exit 1; }
+	@printf '%s  %s\n' '$(EXPECTED_HEX_SHA256)' '$(KANJI_HEX)' | sha256sum -c - || { \
+	    echo "error: kanji HEX HASH mismatch (expected $(EXPECTED_HEX_SHA256))" >&2; \
+	    echo "error: refusing to accept generated HEX; see EXPECTED_HEX_SHA256 note in Makefile" >&2; \
+	    exit 1; }
+	@printf '%s  %s\n' '$(EXPECTED_ROM_SHA256)' '$(KANJI_ROM)' | sha256sum -c - || { \
+	    echo "error: kanji ROM HASH mismatch (expected $(EXPECTED_ROM_SHA256))" >&2; \
+	    echo "error: refusing to accept generated ROM; see EXPECTED_ROM_SHA256 note in Makefile" >&2; \
+	    exit 1; }
+	@echo "kanji-rom: expected HEX+ROM SHA-256 enforced OK"
 	sha256sum $(KANJI_HEX) $(KANJI_MANIFEST) $(KANJI_ROM)
 
 # Independent verifier (tools/verify_kanji_rom.py): re-derives the

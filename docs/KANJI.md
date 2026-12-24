@@ -123,17 +123,20 @@ sanitizers; a failure there fails the job.
 | Artefact | SHA-256 | Status |
 | --- | --- | --- |
 | `shinonome-0.9.11p1.tar.bz2` | `95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f` | Pinned and enforced by `make kanji-font` (`SHINONOME_SHA256`) |
-| `shinonome.hex` (7,037 lines) | `9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764` | Observed reference, measured 2026-12-24; not enforced by the Makefile |
-| `kanji-rom.bin` (1,048,576 bytes) | `19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2` | Observed reference, measured 2026-12-24; not enforced by the Makefile |
+| `shinonome.hex` (7,037 lines) | `9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764` | Enforced by `make kanji-rom` (`EXPECTED_HEX_SHA256`) and by the builder pin |
+| `kanji-rom.bin` (1,048,576 bytes) | `19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2` | Enforced by `make kanji-rom` (`EXPECTED_ROM_SHA256`) |
 
-The HEX and ROM values are recorded so a builder can tell at a glance
-whether their build matches the reference build. They are
-**expected-not-enforced**: the Makefile does not hard-fail on them.
-Reproducibility is enforced instead by `make kanji-rom-repro`
-(byte-identical second build in a separate directory) and content
-correctness by `make verify-kanji-rom`. If a legitimate toolchain or
-builder change alters the ROM bytes, update the reference values here
-in the same change that alters them, with the measurement date.
+All three values are enforced: a mismatch aborts the build. Changing
+an expected value requires the recorded justification described at
+`EXPECTED_HEX_SHA256`/`EXPECTED_ROM_SHA256` in the Makefile (byte
+range, glyph/licence impact, independent verification and review);
+never edit them merely to make a build pass (CR09-01).
+
+Reproducibility levels achieved here: same-environment determinism
+and independent-directory reproducibility (`kanji-rom-repro`), plus
+CI-runner reproducibility (the CI step rebuilds from a fresh
+checkout). Cross-environment claims are limited to those observed;
+no untested environment is claimed.
 
 ### Manual fallback
 
@@ -162,6 +165,14 @@ table above, and repeat the convert/build into a second directory and
 - Opera has **no CRC/MD5/SHA gate** for ROM2 in the core (filename
   whitelist in the system directory only; see CR-08 report item 3).
   No CRC spoofing or modification is performed.
+- 5DO 1.27.0 (unmodified) accepts the generated ROM2 at the CLI but
+  classifies it "unrecognized"; guest-visible equivalence to a
+  genuine ROM2 is BLOCKED (content-based recognition is the most
+  supported hypothesis; exact condition undetermined — see the
+  Round-10 addendum in `docs/KANJI_RUNTIME_COMPAT.md`).
+- The GCC homebrew probe (`tools/homebrew-kanji/`) builds and passes
+  the ARM60 ISA check, but booting it needs a 3DO disc image /
+  Portfolio executable builder that is not available (BLOCKED).
 - JFNT is an experimental compatibility layout, not a verified clone of
   the retail format.
 - The JFNT revision field semantics are unconfirmed.

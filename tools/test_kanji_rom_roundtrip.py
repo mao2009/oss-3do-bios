@@ -150,7 +150,6 @@ class SyntheticRoundTripTest(unittest.TestCase):
         cls.bdf_katakana.write_text(bdf_text(katakana))
 
         cls.hex_path = cls.tmp / "synthetic.hex"
-        cls.manifest_path = cls.tmp / "synthetic.manifest.json"
         conv = run_cmd(
             [
                 sys.executable,
@@ -159,7 +158,6 @@ class SyntheticRoundTripTest(unittest.TestCase):
                 "--half-ascii", str(cls.bdf_ascii),
                 "--half-katakana", str(cls.bdf_katakana),
                 "--out", str(cls.hex_path),
-                "--manifest", str(cls.manifest_path),
             ]
         )
         if conv.returncode != 0:
@@ -173,8 +171,9 @@ class SyntheticRoundTripTest(unittest.TestCase):
                 "cargo", "run", "--quiet", "--release",
                 "--manifest-path", str(BUILDER_MANIFEST),
                 "--",
-                "--source", "shinonome",
-                "--manifest", str(cls.manifest_path),
+                # CR09-03: synthetic fonts use the distinct custom
+                # source; they must never be stamped as Shinonome.
+                "--source", "custom",
                 str(cls.hex_path), str(cls.rom_path),
             ]
         )
@@ -334,6 +333,104 @@ class SyntheticRoundTripTest(unittest.TestCase):
         self.assertIn("1048576", out)
 
 
+    # -- JFNT header / copyright mutations (CR09-06/07) -----------------
+
+    def _u32be(self, data: bytearray, chunk_off: int, value: int) -> None:
+        data[0x84 + chunk_off:0x84 + chunk_off + 4] = value.to_bytes(4, "big")
+
+    def test_jfnt_magic_corruption_detected(self) -> None:
+        def break_magic(data: bytearray) -> None:
+            data[0x84] = 0x58  # 'X' instead of 'J'
+
+        rom = self.mutated_rom("bad-magic.bin", break_magic)
+        result = self.verify(rom_path=rom)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[jfnt] magic missing", result.stdout + result.stderr)
+
+    def test_chunk_size_alteration_detected(self) -> None:
+        def shrink(data: bytearray) -> None:
+            self._u32be(data, 0x04, 0xE1E7F - 0x1000)
+
+        rom = self.mutated_rom("bad-chunksize.bin", shrink)
+        result = self.verify(rom_path=rom)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("header field @0x04", result.stdout + result.stderr)
+
+    def test_bitmap_offset_alteration_detected(self) -> None:
+        def shift(data: bytearray) -> None:
+            self._u32be(data, 0x5C, 0x2844 + 4)  # offsetZbitmap
+
+        rom = self.mutated_rom("bad-zbitmap-off.bin", shift)
+        result = self.verify(rom_path=rom)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("header field @0x5C", result.stdout + result.stderr)
+
+    def test_char_dimension_alteration_detected(self) -> None:
+        def widen(data: bytearray) -> None:
+            self._u32be(data, 0x1C, 8)  # fontCharWidth 16 -> 8
+
+        rom = self.mutated_rom("bad-width.bin", widen)
+        result = self.verify(rom_path=rom)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("header field @0x1C", result.stdout + result.stderr)
+
+    def test_reserved_header_field_detected(self) -> None:
+        def dirty(data: bytearray) -> None:
+            self._u32be(data, 0x08, 9)  # version (reserved, must be 0)
+
+        rom = self.mutated_rom("bad-reserved.bin", dirty)
+        result = self.verify(rom_path=rom)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("header field @0x08", result.stdout + result.stderr)
+
+    def test_copyright_string_alteration_detected_in_strict(self) -> None:
+        # Copyright text is strict-checked only under
+        # --strict-shinonome; the synthetic ROM carries the custom
+        # string, so the strict run must name [copyright].
+        cstart = 0x84 + 0xE1E44
+
+        def alter(data: bytearray) -> None:
+            data[cstart] = ord("X")
+
+        rom = self.mutated_rom("bad-copyright.bin", alter)
+        result = self.verify(rom_path=rom, strict=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[copyright]", result.stdout + result.stderr)
+
+    def test_copyright_nul_terminator_detected_in_strict(self) -> None:
+        cstart = 0x84 + 0xE1E44
+
+        def break_nul(data: bytearray) -> None:
+            # Custom string is 52 bytes; byte after it must be NUL
+            # under the strict Shinonome expectation as well.
+            data[cstart + 52] = 0x41
+
+        rom = self.mutated_rom("bad-nul.bin", break_nul)
+        result = self.verify(rom_path=rom, strict=True)
+        self.assertNotEqual(result.returncode, 0)
+        out = result.stdout + result.stderr
+        self.assertIn("[copyright]", out)
+
+    def test_rom_tail_corruption_detected_in_strict(self) -> None:
+        chunk_end = 0x84 + 0xE1E7F
+
+        def dirty_tail(data: bytearray) -> None:
+            data[chunk_end - 1] = 0xFF
+
+        rom = self.mutated_rom("bad-tail.bin", dirty_tail)
+        result = self.verify(rom_path=rom, strict=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[copyright]", result.stdout + result.stderr)
+
+    def test_oversized_rom_detected(self) -> None:
+        big = self.tmp / "oversized.bin"
+        big.write_bytes(self.rom_path.read_bytes() + b"\x00")
+        result = self.verify(rom_path=big)
+        self.assertNotEqual(result.returncode, 0)
+        out = result.stdout + result.stderr
+        self.assertIn("[rom-size]", out)
+
+
 @unittest.skipUnless(
     os.environ.get("KANJI_BDF_DIR"),
     "set KANJI_BDF_DIR to the directory holding the real Shinonome "
@@ -378,7 +475,7 @@ class RealFontRoundTripTest(unittest.TestCase):
                     "cargo", "run", "--quiet", "--release",
                     "--manifest-path", str(BUILDER_MANIFEST),
                     "--", "--source", "shinonome",
-                    "--manifest", str(manifest_path),
+                    "--manifest", str(manifest_path), "--strict",
                     str(hex_path), str(rom_path),
                 ]
             )
