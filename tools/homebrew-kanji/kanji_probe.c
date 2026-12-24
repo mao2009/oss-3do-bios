@@ -43,7 +43,7 @@ void kanji_probe_main(void)
     }
     /* If a JFNT chunk was found, record chunk_size (word @+0x04)
        and a simple checksum of the first stored full glyph slot
-       (chunk-relative bitmap offset @+0x5C, 128 bytes) so a future
+       (value of the offsetZbitmap field stored @+0x5C, 128 bytes) so a future
        booted run can prove byte-level ROM2 reads beyond the magic. */
     if (page[1] > 0) {
         volatile unsigned char *jfnt = (volatile unsigned char *)page[2];
