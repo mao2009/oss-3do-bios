@@ -37,11 +37,20 @@ exactly one character are collected as unconvertible: they are reported in
 the summary and on stderr, and the conversion exits non-zero without
 writing output (the complete Shinonome set has none).
 
+With ``--manifest PATH``, after the HEX file is written successfully
+this converter also writes a JSON provenance manifest there: the
+font name/version and licence identifier, the SHA-256 and converted
+glyph count of each input BDF, and the SHA-256 (re-read from disk)
+and line count of the HEX output. A manifest write failure is a
+hard error. Without ``--manifest`` the behaviour is unchanged.
+
 Python 3 standard library only.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +61,7 @@ __all__ = [
     "ConversionResult",
     "ku_ten_to_sjis",
     "ku_ten_to_unicode",
+    "build_manifest",
     "parse_bdf",
     "convert_bdfs",
     "main",
@@ -535,6 +545,67 @@ def convert_bdfs(
     )
 
 
+MANIFEST_FORMAT_VERSION = 1
+MANIFEST_FONT_NAME = "Shinonome Gothic 16"
+MANIFEST_FONT_VERSION = "0.9.11p1"
+MANIFEST_LICENSE_ID = "PublicDomain-Shinonome"
+MANIFEST_LICENSE_TEXT = (
+    "Shinonome Gothic 16 glyphs are effectively Public Domain per the "
+    "upstream LICENSE (the authors declare they will not exercise their "
+    "rights); the glyphs are not relicensed as MIT."
+)
+MANIFEST_FORMAT = "unicode-hex-1bpp-rows"
+
+
+def _sha256_of_file(path: Path | str) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def build_manifest(
+    result: ConversionResult,
+    full_path: Path | str,
+    half_ascii_path: Path | str,
+    half_katakana_path: Path | str,
+    out_path: Path | str,
+) -> dict:
+    """Build the provenance manifest for a completed conversion.
+
+    Input hashes are over the raw BDF file bytes; ``output_sha256`` is
+    over the HEX file bytes re-read after writing, so the manifest
+    describes the file actually produced.
+    """
+    return {
+        "format_version": MANIFEST_FORMAT_VERSION,
+        "font_name": MANIFEST_FONT_NAME,
+        "font_version": MANIFEST_FONT_VERSION,
+        "license_id": MANIFEST_LICENSE_ID,
+        "license_text": MANIFEST_LICENSE_TEXT,
+        "inputs": [
+            {
+                "file": Path(full_path).name,
+                "sha256": _sha256_of_file(full_path),
+                "glyphs": result.full_count,
+                "role": "full",
+            },
+            {
+                "file": Path(half_ascii_path).name,
+                "sha256": _sha256_of_file(half_ascii_path),
+                "glyphs": result.half_ascii_count,
+                "role": "half-ascii",
+            },
+            {
+                "file": Path(half_katakana_path).name,
+                "sha256": _sha256_of_file(half_katakana_path),
+                "glyphs": result.half_katakana_count,
+                "role": "half-katakana",
+            },
+        ],
+        "output_sha256": _sha256_of_file(out_path),
+        "output_lines": len(result.lines),
+        "format": MANIFEST_FORMAT,
+    }
+
+
 def _print_summary(result: ConversionResult) -> None:
     print(f"full: {result.full_count}")
     print(f"ascii: {result.half_ascii_count}")
@@ -561,6 +632,14 @@ def main(argv: list[str] | None = None) -> int:
         "--half-katakana", required=True, help="half-width JIS X 0201 BDF"
     )
     parser.add_argument("--out", required=True, help="output HEX file path")
+    parser.add_argument(
+        "--manifest",
+        help=(
+            "after writing the HEX file, write a JSON provenance "
+            "manifest (input/output SHA-256, glyph counts, licence) "
+            "to this path"
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -594,6 +673,21 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+
+    if args.manifest is not None:
+        try:
+            manifest = build_manifest(
+                result, args.full, args.half_ascii, args.half_katakana, out_path
+            )
+            manifest_path = Path(args.manifest)
+            if manifest_path.parent != Path("."):
+                manifest_path.parent.mkdir(parents=True, exist_ok=True)
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            print(f"error: writing manifest: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 

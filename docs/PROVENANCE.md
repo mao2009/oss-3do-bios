@@ -51,9 +51,11 @@ The three BDF files used are `bdf/shnmk16.bdf` (full JIS X 0208),
 `bdf/shnm8x16a.bdf` (half-width, ISO-8859-1) and `bdf/shnm8x16r.bdf`
 (half-width, JIS X 0201).
 
-Derivation: Shinonome Gothic 16 reuses 107 symbol glyphs from the
-X11-standard `jiskan16` font (listed in the archive's `AUTHORS`; noted in
-the BDF header). All other glyphs are original Shinonome designs. A
+Derivation: the archive's `AUTHORS` (16-dot section, list dated
+2000-10-08) lists 107 glyphs taken as-is from the X11-standard
+`jiskan16` font, and the `shnmk16.bdf` header notes that some
+characters of XFree86 `jiskanji16` are included as symbols' design
+patterns; these sources state no other derivation. A
 Mincho variant with the same coverage exists but is not adopted.
 
 Licence: the in-archive `LICENSE` (2001, Electronic Font Open Laboratory)
@@ -72,6 +74,16 @@ is unchanged for the experimental Unifont path; see `KANJI.md`.
 Font originals and generated ROMs are not committed to this repository;
 they are downloaded and built locally under `build/kanji-font/`
 (see the reproducible procedure in `KANJI.md`).
+
+Provenance is machine-checked (CR-01): the converter's `--manifest`
+output records the font name/version, licence identifier and text
+(`PublicDomain-Shinonome`; glyphs not relicensed as MIT), input BDF
+SHA-256s and glyph counts, and the output HEX SHA-256 and line count.
+The builder's `--manifest` (and `--strict`, which also pins the HEX
+SHA-256 and the 6,879/95/63 glyph counts) verifies the manifest
+against the actual HEX file before any ROM is written, so the
+Shinonome provenance string in a generated ROM is no longer bare
+self-declaration. See `THIRD_PARTY.md` for the licence composition.
 
 ## Open questions
 
