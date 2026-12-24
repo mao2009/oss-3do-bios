@@ -127,17 +127,18 @@ def main():
                 print("ERROR           %s: %s" % (name, stderr))
                 continue
             states["EXECUTED"] += 1
-            if rc != 0 and not is_python_error(stderr, stdout):
-                states["DETECTED"] += 1
-                print("DETECTED        %s" % name)
-            elif rc == 0:
+            if rc == 0:
                 states["ESCAPED"] += 1
                 escaped.append(name)
                 print("ESCAPED         %s" % name)
+            elif rc == 1 and not is_python_error(stderr, stdout):
+                states["DETECTED"] += 1
+                print("DETECTED        %s" % name)
             else:
+                # Signal termination, unexpected exit code, or Python crash.
                 states["ERROR"] += 1
-                errors.append((name, (stderr or stdout).strip()))
-                print("ERROR           %s: python crash" % name)
+                errors.append((name, "rc=%s: %s" % (rc, (stderr or stdout).strip())))
+                print("ERROR           %s: rc=%s" % (name, rc))
 
     print()
     print("State counts:")
