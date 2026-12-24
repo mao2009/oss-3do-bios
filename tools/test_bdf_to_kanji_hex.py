@@ -8,7 +8,9 @@ the converter's CLI entry point there; no real font files are needed.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -278,6 +280,81 @@ class OutputFormat(ConverterCase):
         self.assertEqual(raw_lines[0], "0041:" + "CD" * 16)
         self.assertEqual(raw_lines[1], "4E9C:" + "AB12" * 16)
         self.assertTrue(self.out.read_bytes().endswith(b"\n"))
+
+
+class ManifestOutput(ConverterCase):
+    def run_with_manifest(self, manifest_path: Path):
+        paths = {}
+        glyphs = {
+            "full": [full_glyph(16, 1)],
+            "half-ascii": [glyph_block("a", 0x41, width=8, fill="11")],
+            "half-katakana": [glyph_block("k", 0xA1, width=8, fill="22")],
+        }
+        for key, items in glyphs.items():
+            path = self.tmp / f"{key}.bdf"
+            path.write_text(bdf_text(items), encoding="utf-8")
+            paths[key] = path
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            code = converter.main([
+                "--full", str(paths["full"]),
+                "--half-ascii", str(paths["half-ascii"]),
+                "--half-katakana", str(paths["half-katakana"]),
+                "--out", str(self.out),
+                "--manifest", str(manifest_path),
+            ])
+        return code, stdout.getvalue(), stderr.getvalue(), paths
+
+    def test_manifest_keys_hashes_and_counts(self) -> None:
+        manifest_path = self.tmp / "manifest.json"
+        code, _out, err, paths = self.run_with_manifest(manifest_path)
+        self.assertEqual(code, 0, err)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            set(manifest),
+            {
+                "format_version", "font_name", "font_version",
+                "license_id", "license_text", "inputs",
+                "output_sha256", "output_lines", "format",
+            },
+        )
+        self.assertEqual(manifest["format_version"], 1)
+        self.assertEqual(manifest["font_name"], "Shinonome Gothic 16")
+        self.assertEqual(manifest["font_version"], "0.9.11p1")
+        self.assertEqual(manifest["license_id"], "PublicDomain-Shinonome")
+        self.assertIn("not relicensed as MIT", manifest["license_text"])
+        self.assertEqual(manifest["format"], "unicode-hex-1bpp-rows")
+        # Hashes recomputed independently here, not via converter code.
+        expected_inputs = [
+            ("full", paths["full"], 1),
+            ("half-ascii", paths["half-ascii"], 1),
+            ("half-katakana", paths["half-katakana"], 1),
+        ]
+        self.assertEqual(len(manifest["inputs"]), 3)
+        for entry, (role, path, glyphs) in zip(
+            manifest["inputs"], expected_inputs
+        ):
+            with self.subTest(role=role):
+                self.assertEqual(entry["file"], path.name)
+                self.assertEqual(entry["role"], role)
+                self.assertEqual(entry["glyphs"], glyphs)
+                self.assertEqual(
+                    entry["sha256"],
+                    hashlib.sha256(path.read_bytes()).hexdigest(),
+                )
+        self.assertEqual(
+            manifest["output_sha256"],
+            hashlib.sha256(self.out.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(manifest["output_lines"], 3)
+        self.assertEqual(manifest["output_lines"], len(self.output_lines()))
+
+    def test_manifest_write_failure_is_error(self) -> None:
+        # A directory cannot be written as the manifest file.
+        code, _out, err, _paths = self.run_with_manifest(self.tmp)
+        self.assertNotEqual(code, 0)
+        self.assertIn("manifest", err)
 
 
 if __name__ == "__main__":
