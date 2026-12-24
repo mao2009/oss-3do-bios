@@ -244,19 +244,29 @@ BLOCKED:
   builder, no font/SVC font API bindings.
 - The Portfolio research tree's example Kanji viewer
   (`Kanji_FontViewer`, `ktextbox.c`: JFNT header struct, `KsjisToiCode`,
-  `KankToiCode`) is exactly the API a verification program would call,
-  but building Portfolio components requires the original proprietary
-  ARM toolchain (`/opera/arm1.61/armcc` etc. per `GNUmakefile.master`
+  `KankToiCode`) is an application-side JFNT example rather than an OS
+  folio API (see below), and building Portfolio components requires the
+  original proprietary ARM toolchain (`/opera/arm1.61/armcc` etc. per `GNUmakefile.master`
   in that tree), which is not present. A modern `arm-none-eabi-gcc`
   (13.2.1) is installed, but without SDK folio libraries and a
   loader-compatible disc builder there is no end-to-end runnable path
   within a bounded effort. Building one is a separate project, not a
   test tweak.
+- Portfolio API blocker detail (worker report, code-level): the
+  Graphics folio default font is **not** a JFNT ROM2 font, and the
+  `lib3DO` font path consumes disc-resident `.font` data; `KTextBox`
+  is an application-side example using JFNT, not an OS folio. The ROM2
+  device is exposed as a `/rom2` volume only if DiscLabel/root metadata
+  mounts: the official headerless ROM has no valid volume prefix, while
+  the experimental minimal management header lacks block/root/file
+  records and still cannot expose `Kanji16.4`. This is a concrete
+  Portfolio-path blocker, distinct from the v5 probe's proven direct
+  ADBIO/JFNT reads, which bypass `/rom2` and the folios entirely.
 - Portfolio font API status from evidence present: **BLOCKED /
   NOT_ATTEMPTED** (no Portfolio headers/folio libraries or SDK build
   path); the v5 homebrew probe bypasses the Portfolio API and performs
   direct ROM2 reads on both labelled emulators. No Portfolio API run is
-  claimed.
+  claimed. No header adoption or ROM hash change follows from this.
 - Precise unblockers: a working open 3DO homebrew SDK path (compiler +
   folio libs + disc builder), or an Owner-provided ROM2-exercising
   retail title/screen (item 5).
