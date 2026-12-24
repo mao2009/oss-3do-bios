@@ -41,7 +41,7 @@ void kanji_probe_main(void)
             page[1]++;
         }
     }
-    page[3] = 0xC0FFEE01u; /* probe completed */
+    page[7] = 0xC0FFEE01u; /* probe completed (reserved slot) */
     for (;;) {
         /* halt in place; emulator stop/timeout ends the run */
     }

@@ -10,7 +10,7 @@ This project treats the 3DO Kanji ROM (ROM2) as an external, optional asset.
 - Internal format: JFNT chunk at ROM offset 0x84; header 132 bytes.
 
 The `kanji-rom-builder` tool (`tools/kanji-rom-builder/`) generates a
-compatible ROM from a Unicode `.hex` glyph file. Two font sources feed it,
+compatible ROM from a Unicode `.hex` glyph file. Font sources feed it (Unifont experimental, Shinonome official; the builder also accepts a distinct `custom` source for arbitrary fonts, never stamped as either),
 with different licence consequences:
 
 - **Unifont (experimental path, unchanged):** ROMs generated from a
@@ -103,7 +103,7 @@ What each target does:
 2. `make kanji-rom` converts the BDFs to a Unicode HEX file (7,037 lines
    expected) plus a manifest JSON, builds the 1 MiB ROM with the
    Shinonome provenance string (`--source shinonome --manifest ...
-   --strict`), checks the ROM is exactly 1,048,576 bytes, and prints the
+   --strict`), checks the ROM is exactly 1,048,576 bytes (manifest input filenames must be the canonical staged basenames `shnmk16.bdf`/`shnm8x16a.bdf`/`shnm8x16r.bdf`), and prints the
    `sha256sum` of the HEX, manifest and ROM. The hashes are computed by
    the Makefile itself; the builder's own printed hash is not parsed.
 3. `make verify-kanji-rom` runs `tools/verify_kanji_rom.py

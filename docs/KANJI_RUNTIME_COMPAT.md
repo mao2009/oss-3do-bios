@@ -218,7 +218,7 @@ logs `05_5do_cli_help.txt`, `06_5do_runs.txt`, runs `F1`–`F5`):
 
 ## Item 6 — Homebrew verification program: BLOCKED
 
-Assessed and not built (log `11_homebrew_assess.txt`):
+Assessed in Round 9 and not built then (log `11_homebrew_assess.txt`); a GCC probe binary was built in Round 10 (see addendum below) but disc boot remains BLOCKED:
 
 - BiosDevKit (`b9fa8e6`) is BIOS-contract validation tooling (Rust CLI,
   synthetic JSON examples, trace comparison). It provides no 3DO
@@ -290,7 +290,7 @@ be inferred from this report.**
    labelled builds) and CLI acceptance is proven on unmodified 5DO.
    **Glyph rendering from ROM2 inside running software is not proven
    anywhere yet** — the tested title does not exercise that path in
-   the tested window, and no homebrew path exists locally (items 5–6).
+   the tested window, and no bootable homebrew disc path exists locally (items 5–6, Round-10 addendum).
 
 ## Round 10 addendum (CR09-12)
 

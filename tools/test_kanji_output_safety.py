@@ -82,6 +82,20 @@ class OutputSafety(unittest.TestCase):
         self.assertEqual(self.out.read_bytes(), sentinel)
         self.assertEqual(self.temp_leftovers(), [])
 
+    def test_write_failure_preserves_and_cleans_up(self) -> None:
+        # Output path is an existing directory: the atomic rename
+        # must fail, the directory stays intact, no temp remains.
+        outdir = self.dir / "out-as-dir"
+        outdir.mkdir()
+        marker = outdir / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        result = run_builder(
+            "--source", "custom", str(self.hex_path), str(outdir)
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(marker.is_file())
+        self.assertEqual(self.temp_leftovers(), [])
+
     def test_second_successful_build_replaces_atomically(self) -> None:
         first = run_builder(
             "--source", "custom", str(self.hex_path), str(self.out)

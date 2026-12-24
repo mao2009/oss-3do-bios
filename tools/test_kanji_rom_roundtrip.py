@@ -30,6 +30,8 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import verify_kanji_rom as verifier  # noqa: E402
 CONVERTER = REPO_ROOT / "tools" / "bdf_to_kanji_hex.py"
 VERIFIER = REPO_ROOT / "tools" / "verify_kanji_rom.py"
 BUILDER_MANIFEST = REPO_ROOT / "tools" / "kanji-rom-builder" / "Cargo.toml"
@@ -429,6 +431,59 @@ class SyntheticRoundTripTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         out = result.stdout + result.stderr
         self.assertIn("[rom-size]", out)
+
+
+    def test_header_padding_detected(self) -> None:
+        def dirty(data: bytearray) -> None:
+            data[0x84 + 0x74] = 0xFF  # header padding must be zero
+
+        rom = self.mutated_rom("bad-padding.bin", dirty)
+        result = self.verify(rom_path=rom)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("header padding", result.stdout + result.stderr)
+
+
+class HeaderUnitTest(unittest.TestCase):
+    """Direct verify_jfnt_header tests on a Shinonome-stamped ROM (F2)."""
+
+    def make_rom(self) -> bytearray:
+        rom = bytearray(verifier.ROM_SIZE)
+        rom[verifier.CHUNK_START:verifier.CHUNK_START + 4] = b"JFNT"
+        for off, val in verifier.EXPECTED_HEADER_FIELDS:
+            rom[verifier.CHUNK_START + off:verifier.CHUNK_START + off + 4] = \
+                val.to_bytes(4, "big")
+        cstart = verifier.CHUNK_START + verifier.COPYRIGHT_OFFSET
+        rom[cstart:cstart + len(verifier.SHINONOME_COPYRIGHT)] = \
+            verifier.SHINONOME_COPYRIGHT
+        return rom
+
+    def check(self, rom: bytearray) -> list[str]:
+        failures: list[str] = []
+        verifier.verify_jfnt_header(bytes(rom), failures, strict=True)
+        return failures
+
+    def test_clean_header_passes(self) -> None:
+        self.assertEqual(self.check(self.make_rom()), [])
+
+    def test_nul_break_isolated(self) -> None:
+        rom = self.make_rom()
+        cstart = verifier.CHUNK_START + verifier.COPYRIGHT_OFFSET
+        rom[cstart + len(verifier.SHINONOME_COPYRIGHT)] = 0x41
+        failures = self.check(rom)
+        self.assertTrue(any("NUL terminator" in f for f in failures), failures)
+
+    def test_tail_break_isolated(self) -> None:
+        rom = self.make_rom()
+        cstart = verifier.CHUNK_START + verifier.COPYRIGHT_OFFSET
+        rom[cstart + len(verifier.SHINONOME_COPYRIGHT) + 5] = 0xFF
+        failures = self.check(rom)
+        self.assertTrue(any("chunk tail" in f for f in failures), failures)
+
+    def test_post_chunk_break_isolated(self) -> None:
+        rom = self.make_rom()
+        rom[verifier.CHUNK_START + verifier.CHUNK_SIZE + 10] = 0xFF
+        failures = self.check(rom)
+        self.assertTrue(any("after JFNT chunk end" in f for f in failures), failures)
 
 
 @unittest.skipUnless(

@@ -184,6 +184,16 @@ class BdfGlyph:
     rows: list[str] = field(default_factory=list)
 
 
+def _strict_int(token: str) -> int:
+    """ASCII-decimal int only (rejects 1_0 and Unicode digits)."""
+    if not token or not token.isascii():
+        raise ValueError(token)
+    body = token[1:] if token[:1] in "+-" else token
+    if not body.isdigit():
+        raise ValueError(token)
+    return int(token)
+
+
 def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
     """Parse BDF CHAR records strictly (CR09-08).
 
@@ -299,7 +309,7 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
                     failures.append(f"[bdf] {path.name} line {lineno}: malformed CHARS")
                 else:
                     try:
-                        chars_declared = int(tokens[1])
+                        chars_declared = _strict_int(tokens[1])
                     except ValueError:
                         failures.append(f"[bdf] {path.name} line {lineno}: malformed CHARS")
             elif keyword == "FONTBOUNDINGBOX":
@@ -309,7 +319,7 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
                     failures.append(f"[bdf] {path.name} line {lineno}: malformed FONTBOUNDINGBOX")
                 else:
                     try:
-                        font_bbox = tuple(int(t) for t in tokens[1:])  # type: ignore[assignment]
+                        font_bbox = tuple(_strict_int(t) for t in tokens[1:])  # type: ignore[assignment]
                     except ValueError:
                         failures.append(f"[bdf] {path.name} line {lineno}: malformed FONTBOUNDINGBOX")
             elif keyword in ("ENCODING", "DWIDTH", "BBX", "BITMAP"):
@@ -339,7 +349,7 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
                 failures.append(f"[bdf] glyph {label(current)}: malformed ENCODING {line!r}")
             else:
                 try:
-                    current.encoding = int(tokens[1])
+                    current.encoding = _strict_int(tokens[1])
                 except ValueError:
                     failures.append(f"[bdf] glyph {label(current)}: malformed ENCODING {line!r}")
         elif keyword in ("DWIDTH", "BBX"):
@@ -351,7 +361,7 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
                 failures.append(f"[bdf] glyph {label(current)}: malformed {keyword} {line!r}")
             else:
                 try:
-                    values = tuple(int(t) for t in tokens[1:])
+                    values = tuple(_strict_int(t) for t in tokens[1:])
                 except ValueError:
                     failures.append(f"[bdf] glyph {label(current)}: malformed {keyword} {line!r}")
                 else:
@@ -417,6 +427,12 @@ def verify_jfnt_header(rom: bytes, failures: list[str], strict: bool) -> str:
     # Prefix before the chunk is unused builder space: must be zero.
     if any(rom[:CHUNK_START]):
         failures.append("[jfnt] nonzero bytes before JFNT chunk (0x00..0x84)")
+    # Header padding between the last field (0x74) and offsetHbitmap.
+    if any(rom[CHUNK_START + 0x74:CHUNK_START + HEADER_LENGTH]):
+        failures.append("[jfnt] nonzero header padding bytes (0x74..0x84)")
+    # Post-chunk tail: builder zero-initialises the whole ROM.
+    if strict and any(rom[CHUNK_START + CHUNK_SIZE:]):
+        failures.append("[jfnt] nonzero bytes after JFNT chunk end")
     # Copyright string.
     cstart = CHUNK_START + COPYRIGHT_OFFSET
     chunk_end = CHUNK_START + CHUNK_SIZE
