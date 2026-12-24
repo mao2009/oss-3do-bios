@@ -61,10 +61,36 @@ static void test_decode_each_field(void)
     CHECK(latches.current_device[1] == 0x02);
 }
 
+static void test_decode_reuse_is_deterministic(void)
+{
+    struct dipir_latches latches;
+
+    /* First decode: two CURRENT devices. */
+    dipir_decode(DIPIR_CURRENT | 0x11u,
+                 (DIPIR_CURRENT | 0x22u) << 16, &latches);
+    CHECK(latches.current_count == 2);
+    CHECK(latches.current_device[0] == 0x11);
+    CHECK(latches.current_device[1] == 0x22);
+
+    /* Second decode: one CURRENT device.  The stale 0x22 must not remain. */
+    dipir_decode(DIPIR_CURRENT | 0x33u, 0, &latches);
+    CHECK(latches.current_count == 1);
+    CHECK(latches.current_device[0] == 0x33);
+    CHECK(latches.current_device[1] == 0);
+
+    /* Empty field with device bits only: neither CURRENT nor BEFORE_RESET. */
+    dipir_decode(0x0005u, 0, &latches);
+    CHECK(latches.current_count == 0);
+    CHECK(latches.before_reset_count == 0);
+    CHECK(!dipir_current_pending(0x0005u, 0));
+    CHECK(!dipir_media_activity(0x0005u, 0));
+}
+
 int main(void)
 {
     test_decode_empty();
     test_decode_each_field();
+    test_decode_reuse_is_deterministic();
     puts("test_dipir: ok");
     return 0;
 }

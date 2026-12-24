@@ -20,6 +20,13 @@ void dipir_decode(uint32_t dipir1, uint32_t dipir2, struct dipir_latches *out)
 
     out->current_count = 0;
     out->before_reset_count = 0;
+    /* Deterministic reuse: clear the device-id arrays so a previously decoded
+     * (larger) result cannot leak into a smaller one.  Only `count` entries
+     * are valid, but zeroing makes reuse safe regardless. */
+    for (i = 0; i < 4; i++) {
+        out->current_device[i] = 0;
+        out->before_reset_device[i] = 0;
+    }
     for (i = 0; i < 4; i++) {
         decode_field(raw[i], &out->field[i]);
         if (out->field[i].current)

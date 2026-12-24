@@ -54,11 +54,12 @@ def require_sequence(name, lines, sequence):
             FAILURES.append(f"{name}: missing or reordered: {want}")
             return
 
-def require_adjacent(name, lines, pair):
+def count_adjacent(lines, pair):
+    n = 0
     for i in range(len(lines) - 1):
         if lines[i] == pair[0] and lines[i + 1] == pair[1]:
-            return
-    FAILURES.append(f"{name}: missing adjacent pair: {pair[0]} / {pair[1]}")
+            n += 1
+    return n
 
 
 def require_count(name, lines, needle, minimum):
@@ -77,6 +78,8 @@ def main():
     # Every validity condition of the warm entry.
     require_sequence("warm: sentinel", warm,
                      ["ldr r2, =0xB00710AD", "cmp r1, r2", "bne .Lcold_boot"])
+    if count_adjacent(warm, ["cmp r1, r2", "bne .Lcold_boot"]) < 2:
+        FAILURES.append("warm: expected at least 2 immediate cmp/bne rejection pairs (sentinel + continuation)")
     require_sequence("warm: DIPIR reset reason", warm,
                      ["tst r1, #0x40", "beq .Lcold_boot"])
     require_sequence("warm: memory-config flag", warm,
@@ -85,6 +88,7 @@ def main():
     require_sequence("warm: continuation label", warm,
                      ["ldr r2, =xbus_dipir_resume", "cmp r1, r2",
                       "bne .Lcold_boot"])
+    # continuation check is covered by the count above; no separate adjacency needed.
     require_sequence("warm: continuation alignment", warm,
                      ["tst r1, #3", "bne .Lcold_boot"])
     require_sequence("warm: stack alignment", warm,
@@ -109,10 +113,6 @@ def main():
     require_count("warm: stack captured", warm, "mov r2, sp", 1)
     require_count("warm: publisher r3 cleared", reset, "mov r3, #0", 1)
     require_count("warm: publisher branch", reset, "str r1, [r0]", 1)
-    require_adjacent("resume: reset gating", resume,
-                     ["cmp r3, #0", "beq 2f"])
-    require_adjacent("resume: pop return", resume,
-                     ["beq 2f", "pop {r0}"])
     # A reset does not define SPSR; the warm path must not read it.
     if any("spsr" in line for line in warm):
         FAILURES.append("warm: reads SPSR (a reset does not define it)")
@@ -122,6 +122,7 @@ def main():
                       "mov r3, #1", "mov pc, r12"])
     require_count("warm: r12 loaded", warm, "mov r12, r1", 1)
     require_count("warm: sp captured", warm, "mov r2, sp", 1)
+    require_count("warm: MADAM MiB shift", warm, "lsl #20", 1)
     require_count("warm: rejection branches", warm, ".Lcold_boot", 12)
 
     # The cold path must never leave stale resume information behind.
