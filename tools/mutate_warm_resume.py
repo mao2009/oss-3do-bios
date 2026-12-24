@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 START = ROOT / "src" / "start.S"
 
 MUTATIONS = [
+    ("remove sentinel check (bypass)", "ldr     r2, =0xB00710AD\n    cmp     r1, r2\n    bne     .Lcold_boot", "ldr     r2, =0xB00710AD\n    nop\n    nop"),
     ("cmp->cmp r1,r1 after sentinel", "ldr     r2, =0xB00710AD\n    cmp     r1, r2", "ldr     r2, =0xB00710AD\n    cmp     r1, r2\n    cmp     r1, r1"),
     ("remove continuation mov r12", "mov     r12, r1", ""),
     ("remove sp capture", "mov     r2, sp", ""),
@@ -67,7 +68,12 @@ def main():
     args = parser.parse_args()
 
     original = START.read_text()
-    mutations = MUTATIONS[: args.limit] if args.limit else MUTATIONS
+    if args.limit and args.limit > 0:
+        mutations = MUTATIONS[: args.limit]
+        print("NOTE: partial run selected %d of %d defined mutations; "
+              "not a full quality gate" % (len(mutations), len(MUTATIONS)))
+    else:
+        mutations = MUTATIONS
 
     # Baseline must pass first.
     with tempfile.TemporaryDirectory(prefix="mut-baseline-") as tmpdir:
@@ -131,7 +137,8 @@ def main():
                 states["ESCAPED"] += 1
                 escaped.append(name)
                 print("ESCAPED         %s" % name)
-            elif rc == 1 and not is_python_error(stderr, stdout):
+            elif (rc == 1 and not is_python_error(stderr, stdout)
+                  and "warm-resume source test: FAIL:" in (stderr or "")):
                 states["DETECTED"] += 1
                 print("DETECTED        %s" % name)
             else:
