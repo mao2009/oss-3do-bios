@@ -135,3 +135,66 @@ additionally covered by independent read-only review either way.
   HEAD (see PR/session report); termination remains
   EVIDENCE_REQUIRED for kind-ceiling reasons documented in Round 10
   (AE-F09#15). Classification: EVALUATOR_PARTIAL.
+
+## Round 13 addendum (CR12-09..20)
+
+Worker execution: Beam `opencode-go/beam-contributor` 429 on the
+initial probe and on the single allowed retry → switched to
+`openrouter/free` under the round's pre-approval (routed model
+UNKNOWN, alias only). OpenRouter completed Workers C, D, B and
+partly A (all with supervisor spot-checks; C's frame-hash table and
+B's first verifier draft were corrected by the Supervisor), then
+exhausted its free daily quota (429) during Wave 3. Worker E's
+collector changes and Worker F's enforcer matrix were finished by
+the Supervisor directly after both worker models were unavailable;
+those pieces are Supervisor-direct, not worker products.
+
+Evaluator (CR12-09..13), actually executed:
+
+- Collector hardening: `validate_results()` rejects empty result
+  sets, non-int (incl. bool/float/str) exit codes, duplicate check
+  names and malformed entries; the collector appends a failing
+  `result-schema` check instead of ever passing vagueness.
+  Snapshot now records resolved tool paths (python/make/cargo), so
+  a PATH shim is visible in evidence (CR12-11). Ignored files
+  remain a documented blind spot (CR12-10): the snapshot claim is
+  tracked + non-ignored files only, because build outputs
+  legitimately change during a run. 13 collector unit tests pass.
+- Full collector run at HEAD `c68da3f`: all six checks exit 0,
+  overall 0 (previously `--skip-kanji` correctly yields partial 2
+  and the evaluator penalised stale R10 progress claims against
+  that FAIL-mapped evidence — evaluator behaviour working as
+  designed on stale events, recorded not hidden).
+- Evaluator re-run (R12 policy, trusted analyzer channel):
+  termination **EVIDENCE_REQUIRED**, net 0, constraints:
+  policy-integrity PASS, allowed-paths PASS, evidence-authenticity
+  UNKNOWN (R10 events are SelfReported), required-tests UNKNOWN
+  (dirty worktree at run time), independent-review UNKNOWN.
+  The kind ceiling from Rounds 10–12 is unchanged: analyzer
+  ingestion yields `external_observation`, never
+  `test_result`/`review_result`. No score was manufactured and no
+  policy relaxed. Classification: **EVALUATOR_PARTIAL** (trusted
+  channel + schema validation work; credit ceiling is upstream).
+
+Enforcer (CR12-14..17), runtime matrix in a `/tmp` sandbox
+(policy pinned at `.enforcer/policy.toml`, repo identity bound):
+
+- argv-classified writes (`cp`, `tee`) and shell redirection to
+  `protected/**`: **BLOCKED** (exit 126, `DENY_CAPABILITY_PATH`,
+  audit `ENFORCED_BLOCKED`), protected file byte-unchanged.
+- Missing policy file: **fail-closed** (`EF_STATE` error, child
+  not executed). Policy tamper after pin: `POLICY_MODIFIED`
+  violation detected. `verify` OK, audit chain intact.
+- **Bypass proven**: a symlink `docs/link.txt -> ../protected/file.txt`
+  and a hardlink `docs/hard.txt` (same inode) under a *covered*
+  path (`docs/**`) write through successfully — classification is
+  lexical on the given path, with no canonicalisation or inode
+  check. Also, passing an explicit `--policy <copy>` outside
+  `.enforcer/` changed decisions to ALLOW for the same content:
+  policy-location binding is weaker than the pinned path.
+- Unwrapped shell (no proxy) trivially bypasses, as expected for
+  a process-proxy enforcement point; this is scope, not a bug
+  claim.
+
+Both findings are filed on agent-enforcer-rs#7 and
+agent-evaluator-rs#15 follow-up comments this round.

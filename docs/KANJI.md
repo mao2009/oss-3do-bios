@@ -191,7 +191,7 @@ it is classified Secondary and guest behaviour matches the
 genuine-ROM run on the tested title (frame hashes in
 `docs/KANJI_RUNTIME_COMPAT.md`). Sync-word-only prefix (0x00/0x04,
 no `rom2` tag) is sufficient for 5DO recognition (tested
-classification); guest rendering still NOT_PROVEN. rom2 tag is NOT
+classification); guest rendering via a retail title still NOT_PROVEN, but direct-read rendering from ROM2 is proven by the Round-13 Homebrew probe on Opera (`docs/KANJI_RUNTIME_ROUND13.md`). rom2 tag is NOT
 necessary for 5DO (ablation: zeroing `rom2` -> still Secondary).
 Official adoption still Owner-pending; enabling the signature for
 the official image changes bytes `0x00..0x84` and thus the ROM

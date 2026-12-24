@@ -38,5 +38,32 @@ class Precedence(unittest.TestCase):
         self.assertEqual(collector.overall_exit([], []), 0)
 
 
+class ValidateResults(unittest.TestCase):
+    def test_valid(self):
+        self.assertTrue(collector.validate_results(
+            [{"name": "a", "exit_code": 0}, {"name": "b", "exit_code": 2}]))
+
+    def test_empty_rejected(self):
+        self.assertFalse(collector.validate_results([]))
+
+    def test_non_int_exit_rejected(self):
+        self.assertFalse(collector.validate_results([{"name": "a", "exit_code": "0"}]))
+        self.assertFalse(collector.validate_results([{"name": "a", "exit_code": 0.0}]))
+        self.assertFalse(collector.validate_results([{"name": "a", "exit_code": True}]))
+
+    def test_duplicate_names_rejected(self):
+        self.assertFalse(collector.validate_results(
+            [{"name": "a", "exit_code": 0}, {"name": "a", "exit_code": 0}]))
+
+    def test_malformed_entries_rejected(self):
+        self.assertFalse(collector.validate_results([{"exit_code": 0}]))
+        self.assertFalse(collector.validate_results(["a"]))
+        self.assertFalse(collector.validate_results(None))
+
+    def test_unknown_code_is_failure_not_pass(self):
+        bad = [{"name": "a", "exit_code": 99}]
+        self.assertEqual(collector.overall_exit(bad, []), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

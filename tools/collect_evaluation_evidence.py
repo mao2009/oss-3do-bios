@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -49,11 +50,33 @@ def run(name: str, argv: list[str], timeout: int = 900) -> dict:
     }
 
 
+def validate_results(results) -> bool:
+    """Reject malformed result sets (CR12-09): unknown/duplicated
+    check names, non-int exit codes, empty lists. A malformed set
+    is a failure, never a pass."""
+    if not isinstance(results, list) or not results:
+        return False
+    names = []
+    for r in results:
+        if not isinstance(r, dict):
+            return False
+        name = r.get("name")
+        code = r.get("exit_code")
+        if not isinstance(name, str) or not name:
+            return False
+        if isinstance(code, bool) or not isinstance(code, int):
+            return False
+        names.append(name)
+    return len(names) == len(set(names))
+
+
 def overall_exit(results: list[dict], skipped: list[str]) -> int:
     """CR11-06 precedence: FAIL/ERROR (any non-{0,2} exit, incl.
     timeout 124) -> 1 (failure); else any required SKIPPED -> 2
     (partial); else 0 (success). A skipped entry carries exit 2 in
-    results by construction and never masks a failure."""
+    results by construction and never masks a failure.
+
+    """
     for r in results:
         if r["exit_code"] not in (0, 2):
             return 1
@@ -88,17 +111,27 @@ def _content_snapshot(root: Path) -> dict:
     untracked = {}
     # --exclude-standard respects .gitignore, so build outputs the
     # checks themselves produce (target/, build/) are not mistaken
-    # for mid-run tampering.
+    # for mid-run tampering. KNOWN BLIND SPOT (CR12-10):
+    # ignored-file tampering during a run is NOT detected, because
+    # git-ignored paths are intentionally excluded from the snapshot.
+    # The claim is coverage of tracked + non-ignored files only.
     for rel in git("ls-files", "--others", "--exclude-standard").splitlines():
         rel = rel.strip()
         if rel and (root / rel).is_file():
             untracked[rel] = file_hash(rel)
+    # Resolved tool paths so a PATH shim is visible in evidence.
+    tool_paths = {
+        "sys_executable": str(sys.executable),
+        "make": shutil.which("make") or "NOT_FOUND",
+        "cargo": shutil.which("cargo") or "NOT_FOUND",
+    }
     return {
         "head": git("rev-parse", "HEAD").strip(),
         "index_sha256": _hl.sha256(staged.encode()).hexdigest(),
         "worktree_diff_sha256": _hl.sha256(unstaged.encode()).hexdigest(),
         "files": files,
         "untracked": untracked,
+        "tool_paths": tool_paths,
         "collector_sha256": _hl.sha256(
             (root / "tools/collect_evaluation_evidence.py").read_bytes()
         ).hexdigest(),
@@ -142,6 +175,10 @@ def main(argv: list[str] | None = None) -> int:
         results.append({"name": "make-kanji-rom-verify-repro",
                         "exit_code": 2, "seconds": 0,
                         "output_tail": ["SKIPPED via --skip-kanji"]})
+    if not validate_results(results):
+        results.append({"name": "result-schema", "exit_code": 1,
+                        "seconds": 0,
+                        "output_tail": ["malformed/duplicated/unknown results rejected"]})
     snapshot_after = _content_snapshot(REPO_ROOT)
     snapshot_mismatch = snapshot_before != snapshot_after
     overall = 3 if snapshot_mismatch else overall_exit(results, skipped)
