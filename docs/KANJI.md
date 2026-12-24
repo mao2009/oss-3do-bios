@@ -204,10 +204,11 @@ path does not enable it.
   whitelist in the system directory only; see CR-08 report item 3).
   No CRC spoofing or modification is performed.
 - 5DO 1.27.0 (unmodified) accepts the generated ROM2 at the CLI but
-  classifies it "unrecognized"; guest-visible equivalence to a
-  genuine ROM2 is BLOCKED (content-based recognition is the most
-  supported hypothesis; exact condition undetermined — see the
-  Round-10 addendum in `docs/KANJI_RUNTIME_COMPAT.md`).
+  classifies the headerless official image "unrecognized"; the gate
+  was identified in Round 11 as the missing management-header
+  signature (see `docs/KANJI_RUNTIME_COMPAT.md`). The experimental
+  `--management-header` builder flag restores recognition, but is
+  default-off pending Owner adjudication (it changes the ROM hash).
 - The GCC homebrew probe (`tools/homebrew-kanji/`) builds and passes
   the ARM60 ISA check, but booting it needs a 3DO disc image /
   Portfolio executable builder that is not available (BLOCKED).

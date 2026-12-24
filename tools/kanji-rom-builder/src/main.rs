@@ -363,7 +363,7 @@ fn write_atomic(path: &str, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Parse full argv (including program name at index 0).
 ///
-/// Returns `(input, output, source, manifest, strict)`. On any usage
+/// Returns `(input, output, source, manifest, strict, management_header)`. On any usage
 /// error (wrong positional count, unknown flag, unknown/missing
 /// `--source`/`--manifest` value, duplicated flag) returns `Err(2)`.
 /// Flags may appear before, between, or after the two positionals,

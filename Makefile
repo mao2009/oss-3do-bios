@@ -213,7 +213,7 @@ $(KANJI_DIR):
 kanji-font: | $(KANJI_DIR)
 	@set -e; \
 	stage=$$(mktemp -d "$(KANJI_DIR)/.fontstage.XXXXXXXX"); \
-	trap 'rm -rf "$$stage"' EXIT; \
+	trap 'rm -rf "$$stage"; [ -n "$${tmp:-}" ] && rm -f "$$tmp"' EXIT; \
 	tmp=""; \
 	if [ -f "$(KANJI_ARCHIVE)" ]; then \
 	    echo "kanji-font: reusing cached $(KANJI_ARCHIVE) via verified copy"; \
@@ -244,7 +244,7 @@ kanji-font: | $(KANJI_DIR)
 	    echo "error: expected SHA-256 $(SHINONOME_SHA256); refusing extraction/publication" >&2; \
 	    rm -f "$$tmp"; exit 1; }; \
 	tar -xjf "$$tmp" -C "$$stage"; \
-	mv -Tf "$$tmp" "$(KANJI_ARCHIVE)" || cp -f "$$tmp" "$(KANJI_ARCHIVE)"; \
+	mv -Tf "$$tmp" "$(KANJI_ARCHIVE)"; \
 	for f in shnmk16.bdf shnm8x16a.bdf shnm8x16r.bdf; do \
 	    cp "$$stage/shinonome-0.9.11/bdf/$$f" "$(KANJI_DIR)/.$$f.tmp.$$$$"; \
 	    mv "$(KANJI_DIR)/.$$f.tmp.$$$$" "$(KANJI_DIR)/$$f"; \
@@ -258,7 +258,7 @@ kanji-font: | $(KANJI_DIR)
 kanji-rom: kanji-font
 	@set -e; \
 	stage=$$(mktemp -d "$(KANJI_DIR)/.stage.XXXXXXXX"); \
-	trap 'rm -rf "$$stage"' EXIT; \
+	gtmp=""; trap 'rm -rf "$$stage"; [ -n "$${gtmp:-}" ] && rm -rf "$$gtmp"' EXIT; \
 	python3 tools/bdf_to_kanji_hex.py \
 	    --full $(KANJI_BDF_FULL) \
 	    --half-ascii $(KANJI_BDF_HALF_ASCII) \
@@ -289,9 +289,8 @@ kanji-rom: kanji-font
 	    cmp -s "$$_g/kanji-rom.bin" "$$stage/kanji-rom.bin" || return 1; \
 	    cmp -s "$$_g/shinonome.hex" "$$stage/shinonome.hex" || return 1; \
 	    cmp -s "$$_g/shinonome-0.9.11p1.manifest.json" "$$stage/shinonome-0.9.11p1.manifest.json" || return 1; \
-	    if [ -f "$$_g/generation.json" ]; then \
-	        GEN_DIR="$$_g" python3 -c "import hashlib,json,os,sys; g=os.environ['GEN_DIR']; man=json.load(open(g+'/generation.json')); ok=all(hashlib.sha256(open(g+'/'+k,'rb').read()).hexdigest()==v for k,v in man['files'].items()); sys.exit(0 if ok else 1)" || return 1; \
-	    fi; \
+	    [ -f "$$_g/generation.json" ] && [ ! -L "$$_g/generation.json" ] || return 1; \
+	    GEN_DIR="$$_g" ROM_SHA="$$rom_sha" python3 -c "import hashlib,json,os,sys; g=os.environ['GEN_DIR']; man=json.load(open(g+'/generation.json')); ok=man.get('rom_sha256')==os.environ['ROM_SHA'] and set(man.get('files',{}))=={'kanji-rom.bin','shinonome.hex','shinonome-0.9.11p1.manifest.json'} and all(hashlib.sha256(open(g+'/'+k,'rb').read()).hexdigest()==v for k,v in man['files'].items()); sys.exit(0 if ok else 1)" || return 1; \
 	    return 0; \
 	}; \
 	if [ -e "$$gen" ] && ! verify_gen "$$gen"; then \

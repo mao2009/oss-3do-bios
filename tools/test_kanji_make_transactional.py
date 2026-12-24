@@ -71,6 +71,21 @@ class TransactionalMake(unittest.TestCase):
         self.assertIn("failed verification", result.stdout + result.stderr)
         self.assertEqual(os.readlink(self.current), before)
 
+    def test_missing_generation_record_refused(self) -> None:
+        # CR11-15/F3: a generation without generation.json is
+        # incomplete and must be refused.
+        before = os.readlink(self.current)
+        record = self.current / "generation.json"
+        saved = record.read_bytes()
+        record.unlink()
+        try:
+            result = run_make(self.kdir, [])
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("failed verification", result.stdout + result.stderr)
+            self.assertEqual(os.readlink(self.current), before)
+        finally:
+            record.write_bytes(saved)
+
     def test_parallel_first_publish_race_converges(self) -> None:
         # Fresh KANJI_DIR: both builders race the first publish of
         # the same generation; the loser must not nest its temp dir

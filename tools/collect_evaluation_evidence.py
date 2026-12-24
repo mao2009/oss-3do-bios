@@ -29,9 +29,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def run(name: str, argv: list[str], timeout: int = 900) -> dict:
     start = time.time()
+    import os as _os
+    env = dict(_os.environ)
+    env.setdefault("KANJI_BDF_DIR", str(REPO_ROOT / "build" / "kanji-font"))
     try:
         proc = subprocess.run(
-            argv, cwd=REPO_ROOT, capture_output=True, text=True, timeout=timeout
+            argv, cwd=REPO_ROOT, capture_output=True, text=True, timeout=timeout, env=env
         )
         code = proc.returncode
         tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
@@ -111,6 +114,8 @@ def main(argv: list[str] | None = None) -> int:
 
     snapshot_before = _content_snapshot(REPO_ROOT)
     head = snapshot_before["head"]
+    kanji_cmd = ("make-kanji-rom-verify-repro",
+                 ["make", "kanji-rom", "verify-kanji-rom", "kanji-rom-repro"])
     commands = [
         ("cargo-fmt-clippy-test", [
             "sh", "-c",
@@ -124,10 +129,10 @@ def main(argv: list[str] | None = None) -> int:
         ("python-transactional-tests", [sys.executable, "tools/test_kanji_make_transactional.py"]),
     ]
     if not args.skip_kanji:
-        commands.append(
-            ("make-kanji-rom-verify-repro",
-             ["make", "kanji-rom", "verify-kanji-rom", "kanji-rom-repro"])
-        )
+        # CR11-07/F2: run kanji make FIRST so the archive/BDFs exist
+        # when the transactional + real-font roundtrip tests run;
+        # otherwise they skip silently on a fresh tree.
+        commands.insert(0, kanji_cmd)
 
     results = [run(name, argv) for name, argv in commands]
     skipped = ["make-kanji-rom-verify-repro"] if args.skip_kanji else []

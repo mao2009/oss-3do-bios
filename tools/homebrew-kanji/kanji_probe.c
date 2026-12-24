@@ -51,7 +51,7 @@ void kanji_probe_main(void)
         unsigned i;
         page[8] = *(volatile u32 *)(jfnt + 4);
         for (i = 0; i < 128; i++) {
-            sum += jfnt[0x5C + i];
+            sum += jfnt[0x2844 + i]; /* offsetZbitmap value: first full glyph slot */
         }
         page[9] = sum;
         /* deliberately-known-pattern slot: first half glyph of a
