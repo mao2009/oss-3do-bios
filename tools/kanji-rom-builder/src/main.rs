@@ -12,7 +12,8 @@ const FULL_COUNT: usize = 7148;
 const HALF_START: usize = 0x108;
 const FULL_START: usize = 0x28C8;
 const CHUNK_START: usize = 0x84;
-const CHUNK_SIZE: u32 = 0x000E1E44;
+const CHUNK_SIZE: u32 = 0x000E1E7F;
+const COPYRIGHT_OFFSET: usize = 0xE1E44;
 
 fn parse_unifont_hex(path: &str) -> BTreeMap<u32, Vec<u8>> {
     let text = fs::read_to_string(path).unwrap_or_else(|e| {
@@ -182,6 +183,46 @@ fn sjis_decode(high: u8, low: u8) -> Option<char> {
     s.chars().next()
 }
 
+fn write_jfnt_header(rom: &mut [u8]) {
+    // JFNT chunk header at 0x84. Field offsets/values are the approved
+    // functional specification (chunk-relative, big-endian u32 words):
+    // chunk_size covers header + bitmaps + copyright string + terminator,
+    // and offsetCopyright points at the copyright string inside the chunk.
+    let magic = b"JFNT";
+    rom[CHUNK_START..CHUNK_START + 4].copy_from_slice(magic);
+    let fields: [(usize, u32); 26] = [
+        (0x04, CHUNK_SIZE),              // chunk_size
+        (0x08, 0),                       // version
+        (0x0C, 132),                     // headerLength
+        (0x10, 0),                       // fontType
+        (0x14, 1),                       // fontSubType
+        (0x18, 0),                       // fontFlags
+        (0x1C, 16),                      // fontCharWidth
+        (0x20, 16),                      // fontCharHeight
+        (0x24, 4),                       // bitsPerPixel
+        (0x28, 4),                       // grayScaleBit
+        (0x2C, 0),                       // cornerWeightBit
+        (0x30, 0x20),                    // hmincode
+        (0x34, 0xDF),                    // hmaxcode
+        (0x38, 0x8140),                  // zmincode
+        (0x3C, 0xEAFC),                  // zmaxcode
+        (0x40, 159),                     // hcharNum
+        (0x44, 7148),                    // zcharNum
+        (0x48, 0),                       // offsetHcodetbl
+        (0x4C, 0),                       // offsetZcodetbl
+        (0x50, 0),                       // offsetHwidthtbl
+        (0x54, 0),                       // offsetZwidthtbl
+        (0x58, 0x84),                    // offsetHbitmap (chunk-relative)
+        (0x5C, 0x2844),                  // offsetZbitmap (chunk-relative)
+        (0x60, COPYRIGHT_OFFSET as u32), // offsetCopyright (chunk-relative)
+        (0x64, 0),                       // offsetTypeFaceName
+        (0x68, 0x07C90C0A),              // revision (spec value; semantics unknown)
+    ];
+    for (off, val) in fields {
+        write_u32_be(rom, CHUNK_START + off, val);
+    }
+}
+
 fn write_u32_be(rom: &mut [u8], off: usize, val: u32) {
     rom[off..off + 4].copy_from_slice(&val.to_be_bytes());
 }
@@ -196,35 +237,7 @@ fn main() {
     eprintln!("loaded {} glyphs from font", font.len());
 
     let mut rom = vec![0u8; ROM_SIZE];
-
-    // JFNT chunk header at 0x84
-    let magic = b"JFNT";
-    rom[CHUNK_START..CHUNK_START + 4].copy_from_slice(magic);
-    write_u32_be(&mut rom, CHUNK_START + 4, CHUNK_SIZE);
-
-    let fields: [(usize, u32); 18] = [
-        (0, 16),      // fontCharWidth
-        (1, 16),      // fontCharHeight
-        (2, 4),       // bitsPerPixel
-        (3, 4),       // grayScaleBit
-        (4, 0),       // cornerWeightBit
-        (5, 0x20),    // hmincode
-        (6, 0xDF),    // hmaxcode
-        (7, 0x8140),  // zmincode
-        (8, 0xEAFC),  // zmaxcode
-        (9, 159),     // hcharNum
-        (10, 7148),   // zcharNum
-        (11, 0x84),   // offsetHbitmap
-        (12, 0x2844), // offsetZbitmap
-        (13, 0),      // offsetHcodetbl
-        (14, 0),      // offsetZcodetbl
-        (15, 0),      // offsetHwidthtbl
-        (16, 0),      // offsetZwidthtbl
-        (17, 0),      // compression
-    ];
-    for (i, (_idx, val)) in fields.iter().enumerate() {
-        write_u32_be(&mut rom, CHUNK_START + 8 + i * 4, *val);
-    }
+    write_jfnt_header(&mut rom);
 
     let mut included = 0usize;
     let mut missing = 0usize;
@@ -311,7 +324,7 @@ fn main() {
 
     // Copyright string
     let copyright = b"Kanji ROM generated from Unifont (SIL OFL 1.1)";
-    let cstart = 0xE1EC8usize;
+    let cstart = CHUNK_START + COPYRIGHT_OFFSET;
     if cstart + copyright.len() <= ROM_SIZE {
         rom[cstart..cstart + copyright.len()].copy_from_slice(copyright);
     }
@@ -401,10 +414,57 @@ mod tests {
         assert_eq!(CHUNK_START + 0x2844, FULL_START);
         assert_eq!(HALF_START + HALF_COUNT * HALF_GLYPH_BYTES, FULL_START);
         let full_end = FULL_START + FULL_COUNT * FULL_GLYPH_BYTES;
-        assert_eq!(full_end - CHUNK_START, CHUNK_SIZE as usize);
-        // Copyright follows the chunk; it is outside [start, start+size).
-        assert_eq!(CHUNK_START + CHUNK_SIZE as usize, 0xE1EC8);
+        // Bitmaps end exactly where the copyright string begins.
+        assert_eq!(full_end - CHUNK_START, COPYRIGHT_OFFSET);
+        assert_eq!(CHUNK_START + COPYRIGHT_OFFSET, 0xE1EC8);
+        // Spec chunk_size additionally covers the copyright string and its
+        // terminator, so the copyright lies inside the chunk.
+        assert_eq!(CHUNK_SIZE, 0xE1E7F);
+        assert!(CHUNK_START + CHUNK_SIZE as usize > 0xE1EC8);
+        assert!(CHUNK_START + CHUNK_SIZE as usize <= ROM_SIZE);
         assert!(full_end <= ROM_SIZE);
+    }
+    #[test]
+    fn jfnt_header_matches_spec_offsets() {
+        // Expected offsets/values are the approved functional-spec literals,
+        // written out here independently of the generator's own constants.
+        fn u32be(rom: &[u8], off: usize) -> u32 {
+            u32::from_be_bytes([rom[off], rom[off + 1], rom[off + 2], rom[off + 3]])
+        }
+        let mut rom = vec![0u8; ROM_SIZE];
+        write_jfnt_header(&mut rom);
+        let base = 0x84;
+        assert_eq!(&rom[base..base + 4], b"JFNT");
+        let expect: [(usize, u32); 25] = [
+            (0x04, 0xE1E7F),    // chunk_size
+            (0x08, 0),          // version
+            (0x0C, 132),        // headerLength
+            (0x10, 0),          // fontType
+            (0x14, 1),          // fontSubType
+            (0x18, 0),          // fontFlags
+            (0x1C, 16),         // fontCharWidth
+            (0x20, 16),         // fontCharHeight
+            (0x24, 4),          // bitsPerPixel
+            (0x28, 4),          // grayScaleBit
+            (0x2C, 0),          // cornerWeightBit
+            (0x30, 0x20),       // hmincode
+            (0x34, 0xDF),       // hmaxcode
+            (0x38, 0x8140),     // zmincode
+            (0x3C, 0xEAFC),     // zmaxcode
+            (0x40, 159),        // hcharNum
+            (0x44, 7148),       // zcharNum
+            (0x58, 0x84),       // offsetHbitmap (chunk-relative)
+            (0x5C, 0x2844),     // offsetZbitmap (chunk-relative)
+            (0x60, 0xE1E44),    // offsetCopyright (chunk-relative)
+            (0x64, 0),          // offsetTypeFaceName
+            (0x68, 0x07C90C0A), // revision (spec value, semantics unknown)
+            (0x6C, 0),          // compression
+            (0x70, 0),          // charCode
+            (0x48, 0),          // offsetHcodetbl (sampled zero fields)
+        ];
+        for (off, val) in expect {
+            assert_eq!(u32be(&rom, base + off), val, "header field at +{off:#x}");
+        }
     }
     #[test]
     fn conversion_size() {
