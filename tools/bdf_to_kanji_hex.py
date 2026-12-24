@@ -101,19 +101,32 @@ def ku_ten_to_unicode(ku: int, ten: int) -> str:
     return ku_ten_to_sjis(ku, ten).decode("cp932")
 
 
-def _parse_ints(parts: list[str], glyph: Glyph, keyword: str, count: int) -> tuple[int, ...]:
+def _strict_int(token: str) -> int | None:
+    """Parse an ASCII decimal integer token, or return None if malformed.
+
+    ``int()`` alone would also accept underscores (``1_0``) and non-ASCII
+    decimal digits; BDF integer fields must be plain ASCII decimal.
+    """
+    digits = token[1:] if token[:1] in "+-" else token
+    if not digits or any(char not in "0123456789" for char in digits):
+        return None
+    return int(token)
+
+
+def _parse_ints(
+    parts: list[str], glyph: Glyph, keyword: str, count: int, line_no: int | None = None
+) -> tuple[int, ...]:
+    where = f"line {line_no}: " if line_no is not None else ""
+    malformed = (
+        f"{where}glyph {_glyph_label(glyph)}: malformed {keyword} line "
+        f"(expected {count} integers, got {' '.join(parts[1:])!r})"
+    )
     if len(parts) != count + 1:
-        raise ConverterError(
-            f"glyph {_glyph_label(glyph)}: malformed {keyword} line "
-            f"(expected {count} integers, got {' '.join(parts[1:])!r})"
-        )
-    try:
-        return tuple(int(part) for part in parts[1:])
-    except ValueError:
-        raise ConverterError(
-            f"glyph {_glyph_label(glyph)}: malformed {keyword} line "
-            f"(expected {count} integers, got {' '.join(parts[1:])!r})"
-        ) from None
+        raise ConverterError(malformed)
+    values = tuple(_strict_int(part) for part in parts[1:])
+    if any(value is None for value in values):
+        raise ConverterError(malformed)
+    return values  # type: ignore[return-value]
 
 
 def _glyph_label(glyph: Glyph) -> str:
@@ -124,62 +137,270 @@ def _glyph_label(glyph: Glyph) -> str:
 def parse_bdf(path: Path | str) -> list[Glyph]:
     """Parse a BDF file into glyph records, in file order.
 
-    Duplicate ENCODING values are preserved (as a list) so that the
-    conversion step can report them as duplicate codepoints.
+    Duplicate ENCODING values across glyphs are preserved (as a list) so
+    that the conversion step can report them as duplicate codepoints.
+    Duplicate attributes *within* one glyph are a hard error instead.
+
+    The parser is strict and token-based: a keyword is recognised only
+    when it is the whole first token of a line, so e.g. a ``BBXFOO`` line
+    or a ``COMMENT`` mentioning ``BBX`` is never parsed as ``BBX``, and a
+    bitmap row is data even if it starts with keyword-like text.
+    Required per-glyph attributes (ENCODING, DWIDTH, BBX, BITMAP), the
+    STARTFONT/CHARS/ENDFONT frame, and the glyph count declared by CHARS
+    are all enforced; every failure raises ConverterError naming the
+    glyph and/or line.  The file is decoded as strict UTF-8: undecodable
+    bytes are an error naming the byte offset, never silently replaced.
+
+    Coordinate contract, measured on the complete Shinonome 0.9.11p1 set
+    (shnmk16: 6879 glyphs; shnm8x16a/shnm8x16r: 221 glyphs each; zero
+    deviating glyphs): FONTBOUNDINGBOX is ``16 16 0 -2`` (full) / ``8 16
+    0 -2`` (half), FONT_ASCENT 14 and FONT_DESCENT 2 in all three files
+    (ascent + descent == bounding-box height 16, bounding-box ymin ==
+    -descent), and every glyph's BBX is exactly the FONTBOUNDINGBOX
+    tuple with DWIDTH ``(bbox width, 0)``.  When a file declares a
+    FONTBOUNDINGBOX this parser therefore requires each glyph's BBX to
+    equal it exactly (size and x/y offsets) rather than ignoring the
+    offsets; FONT_ASCENT/FONT_DESCENT, when present, are cross-checked
+    against it.
     """
-    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConverterError(
+            f"{path}: invalid UTF-8 at byte offset {exc.start}: {exc.reason}"
+        ) from None
     glyphs: list[Glyph] = []
     current: Glyph | None = None
     in_bitmap = False
-    for raw_line in text.splitlines():
+    seen_bitmap = False
+    seen_startfont = False
+    seen_endfont = False
+    in_properties = False
+    chars_declared: int | None = None
+    font_bbox: tuple[int, int, int, int] | None = None
+    font_ascent: int | None = None
+    font_descent: int | None = None
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
-        if line.startswith("STARTCHAR"):
+        if not line:
+            if current is not None and in_bitmap:
+                raise ConverterError(
+                    f"line {line_no}: glyph {_glyph_label(current)}: "
+                    "blank line inside BITMAP"
+                )
+            continue
+        if seen_endfont:
+            raise ConverterError(
+                f"line {line_no}: content after ENDFONT: {line!r}"
+            )
+        parts = line.split()
+        keyword = parts[0]
+        if not seen_startfont:
+            if keyword != "STARTFONT":
+                raise ConverterError(
+                    f"line {line_no}: expected STARTFONT as first "
+                    f"non-blank line, got {line!r}"
+                )
+            seen_startfont = True
+            continue
+        if keyword == "STARTFONT":
+            raise ConverterError(f"line {line_no}: duplicate STARTFONT")
+        if keyword == "ENDFONT":
+            if in_properties:
+                raise ConverterError(
+                    f"line {line_no}: ENDFONT inside STARTPROPERTIES "
+                    "(missing ENDPROPERTIES)"
+                )
             if current is not None:
                 raise ConverterError(
-                    f"glyph {_glyph_label(current)}: STARTCHAR before "
-                    "ENDCHAR (unterminated record)"
+                    f"line {line_no}: glyph {_glyph_label(current)}: "
+                    "ENDFONT before ENDCHAR (unterminated record)"
                 )
-            parts = line.split(None, 1)
-            current = Glyph(name=parts[1].strip() if len(parts) == 2 else "")
-            in_bitmap = False
+            if len(parts) != 1:
+                raise ConverterError(f"line {line_no}: malformed ENDFONT line {line!r}")
+            seen_endfont = True
             continue
-        if line == "ENDCHAR":
+        if in_properties:
+            if keyword == "ENDPROPERTIES":
+                in_properties = False
+            elif keyword in ("FONT_ASCENT", "FONT_DESCENT"):
+                seen = font_ascent if keyword == "FONT_ASCENT" else font_descent
+                if seen is not None:
+                    raise ConverterError(f"line {line_no}: duplicate {keyword}")
+                value = _strict_int(parts[1]) if len(parts) == 2 else None
+                if value is None:
+                    raise ConverterError(
+                        f"line {line_no}: malformed {keyword} line {line!r}"
+                    )
+                if keyword == "FONT_ASCENT":
+                    font_ascent = value
+                else:
+                    font_descent = value
+            continue
+        if keyword == "STARTPROPERTIES":
             if current is not None:
-                glyphs.append(current)
+                raise ConverterError(
+                    f"line {line_no}: glyph {_glyph_label(current)}: "
+                    "STARTPROPERTIES inside glyph record"
+                )
+            in_properties = True
+            continue
+        if keyword == "STARTCHAR":
+            if current is not None:
+                raise ConverterError(
+                    f"line {line_no}: glyph {_glyph_label(current)}: STARTCHAR "
+                    "before ENDCHAR (unterminated record)"
+                )
+            name_parts = line.split(None, 1)
+            if len(name_parts) != 2 or not name_parts[1].strip():
+                raise ConverterError(
+                    f"line {line_no}: STARTCHAR without a glyph name: {line!r}"
+                )
+            current = Glyph(name=name_parts[1].strip())
+            in_bitmap = False
+            seen_bitmap = False
+            continue
+        if keyword == "ENDCHAR":
+            if current is None:
+                raise ConverterError(f"line {line_no}: ENDCHAR without STARTCHAR")
+            if len(parts) != 1:
+                raise ConverterError(
+                    f"line {line_no}: glyph {_glyph_label(current)}: "
+                    f"malformed ENDCHAR line {line!r}"
+                )
+            missing = []
+            if current.encoding is None:
+                missing.append("ENCODING")
+            if current.dwidth is None:
+                missing.append("DWIDTH")
+            if current.bbx is None:
+                missing.append("BBX")
+            if not seen_bitmap:
+                missing.append("BITMAP")
+            if missing:
+                raise ConverterError(
+                    f"line {line_no}: glyph {_glyph_label(current)}: missing "
+                    f"{', '.join(missing)} before ENDCHAR"
+                )
+            if font_bbox is not None and current.bbx != font_bbox:
+                raise ConverterError(
+                    f"line {line_no}: glyph {_glyph_label(current)}: BBX "
+                    f"{current.bbx} != FONTBOUNDINGBOX {font_bbox}"
+                )
+            glyphs.append(current)
             current = None
             in_bitmap = False
+            seen_bitmap = False
             continue
-        if current is None:
-            continue
-        if in_bitmap:
-            if line:
+        if current is not None:
+            if in_bitmap:
+                if keyword == "BITMAP":
+                    raise ConverterError(
+                        f"line {line_no}: glyph {_glyph_label(current)}: "
+                        "duplicate BITMAP"
+                    )
                 current.rows.append(line)
+                continue
+            if keyword == "BITMAP":
+                if len(parts) != 1:
+                    raise ConverterError(
+                        f"line {line_no}: glyph {_glyph_label(current)}: "
+                        f"malformed BITMAP line {line!r}"
+                    )
+                in_bitmap = True
+                seen_bitmap = True
+            elif keyword == "ENCODING":
+                if current.encoding is not None:
+                    raise ConverterError(
+                        f"line {line_no}: glyph {_glyph_label(current)}: "
+                        "duplicate ENCODING"
+                    )
+                value = _strict_int(parts[1]) if len(parts) == 2 else None
+                if value is None:
+                    raise ConverterError(
+                        f"line {line_no}: glyph {_glyph_label(current)}: "
+                        f"malformed ENCODING line {line!r}"
+                    )
+                current.encoding = value
+            elif keyword == "DWIDTH":
+                if current.dwidth is not None:
+                    raise ConverterError(
+                        f"line {line_no}: glyph {_glyph_label(current)}: "
+                        "duplicate DWIDTH"
+                    )
+                values = _parse_ints(parts, current, "DWIDTH", 2, line_no)
+                current.dwidth = (values[0], values[1])
+            elif keyword == "BBX":
+                if current.bbx is not None:
+                    raise ConverterError(
+                        f"line {line_no}: glyph {_glyph_label(current)}: "
+                        "duplicate BBX"
+                    )
+                values = _parse_ints(parts, current, "BBX", 4, line_no)
+                current.bbx = (values[0], values[1], values[2], values[3])
+            # All other records (SWIDTH, COMMENT, ...) are irrelevant here.
             continue
-        if line == "BITMAP":
-            in_bitmap = True
-        elif line.startswith("ENCODING"):
-            parts = line.split()
-            if len(parts) != 2:
+        if keyword == "CHARS":
+            if chars_declared is not None:
+                raise ConverterError(f"line {line_no}: duplicate CHARS")
+            value = _strict_int(parts[1]) if len(parts) == 2 else None
+            if value is None or value < 0:
+                raise ConverterError(f"line {line_no}: malformed CHARS line {line!r}")
+            if glyphs:
                 raise ConverterError(
-                    f"glyph {_glyph_label(current)}: malformed ENCODING line {line!r}"
+                    f"line {line_no}: CHARS after STARTCHAR records"
                 )
-            try:
-                current.encoding = int(parts[1])
-            except ValueError:
+            chars_declared = value
+        elif keyword == "FONTBOUNDINGBOX":
+            if font_bbox is not None:
+                raise ConverterError(f"line {line_no}: duplicate FONTBOUNDINGBOX")
+            if glyphs:
                 raise ConverterError(
-                    f"glyph {_glyph_label(current)}: malformed ENCODING line {line!r}"
-                ) from None
-        elif line.startswith("DWIDTH"):
-            values = _parse_ints(line.split(), current, "DWIDTH", 2)
-            current.dwidth = (values[0], values[1])
-        elif line.startswith("BBX"):
-            values = _parse_ints(line.split(), current, "BBX", 4)
-            current.bbx = (values[0], values[1], values[2], values[3])
-        # All other records (SWIDTH, COMMENT, ...) are irrelevant here.
+                    f"line {line_no}: FONTBOUNDINGBOX after STARTCHAR records"
+                )
+            if len(parts) != 5:
+                raise ConverterError(
+                    f"line {line_no}: malformed FONTBOUNDINGBOX line {line!r}"
+                )
+            bbox_values = tuple(_strict_int(part) for part in parts[1:])
+            if any(value is None for value in bbox_values):
+                raise ConverterError(
+                    f"line {line_no}: malformed FONTBOUNDINGBOX line {line!r}"
+                )
+            font_bbox = bbox_values  # type: ignore[assignment]
+        elif keyword in ("ENCODING", "DWIDTH", "BBX", "BITMAP"):
+            raise ConverterError(
+                f"line {line_no}: {keyword} outside a glyph record"
+            )
+        # All other top-level records (FONT, SIZE, COMMENT, ...) are
+        # irrelevant here.
     if current is not None:
         raise ConverterError(
             f"glyph {_glyph_label(current)}: unterminated record (missing ENDCHAR)"
         )
+    if not seen_startfont:
+        raise ConverterError("missing STARTFONT")
+    if not seen_endfont:
+        raise ConverterError("missing ENDFONT")
+    if chars_declared is None:
+        raise ConverterError("missing CHARS declaration")
+    if chars_declared != len(glyphs):
+        raise ConverterError(
+            f"CHARS declares {chars_declared} glyphs but the file "
+            f"contains {len(glyphs)}"
+        )
+    if font_bbox is not None and font_descent is not None:
+        if font_bbox[3] != -font_descent:
+            raise ConverterError(
+                f"FONTBOUNDINGBOX ymin {font_bbox[3]} != -FONT_DESCENT "
+                f"{-font_descent}"
+            )
+        if font_ascent is not None and font_ascent + font_descent != font_bbox[1]:
+            raise ConverterError(
+                f"FONT_ASCENT {font_ascent} + FONT_DESCENT {font_descent} "
+                f"!= FONTBOUNDINGBOX height {font_bbox[1]}"
+            )
     return glyphs
 
 

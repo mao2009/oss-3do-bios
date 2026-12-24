@@ -62,10 +62,10 @@ def full_glyph(ku: int, ten: int, name: str | None = None, **kwargs) -> str:
     return glyph_block(name, full_encoding(ku, ten), width=16, **kwargs)
 
 
-def bdf_text(glyphs: list[str]) -> str:
+def bdf_text(glyphs: list[str], bbox: str = "16 16 0 -2") -> str:
     return (
         "STARTFONT 2.1\n"
-        "FONTBOUNDINGBOX 16 16 0 -2\n"
+        f"FONTBOUNDINGBOX {bbox}\n"
         f"CHARS {len(glyphs)}\n"
         + "".join(glyphs)
         + "ENDFONT\n"
@@ -97,7 +97,42 @@ class ConverterCase(unittest.TestCase):
             ("half-katakana", half_katakana),
         ):
             path = self.tmp / f"{key}.bdf"
-            path.write_text(bdf_text(glyphs or []), encoding="utf-8")
+            bbox = "16 16 0 -2" if key == "full" else "8 16 0 -2"
+            path.write_text(bdf_text(glyphs or [], bbox=bbox), encoding="utf-8")
+            paths[key] = path
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            code = converter.main([
+                "--full", str(paths["full"]),
+                "--half-ascii", str(paths["half-ascii"]),
+                "--half-katakana", str(paths["half-katakana"]),
+                "--out", str(self.out),
+            ])
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def run_raw(
+        self,
+        full: str | None = None,
+        half_ascii: str | None = None,
+        half_katakana: str | None = None,
+    ) -> tuple[int, str, str]:
+        """Like run_converter, but with literal BDF texts (for malformed files)."""
+        texts = {
+            "full": full if full is not None else bdf_text([]),
+            "half-ascii": (
+                half_ascii if half_ascii is not None else bdf_text([], bbox="8 16 0 -2")
+            ),
+            "half-katakana": (
+                half_katakana
+                if half_katakana is not None
+                else bdf_text([], bbox="8 16 0 -2")
+            ),
+        }
+        paths = {}
+        for key, text in texts.items():
+            path = self.tmp / f"{key}.bdf"
+            path.write_text(text, encoding="utf-8")
             paths[key] = path
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), \
@@ -278,6 +313,172 @@ class OutputFormat(ConverterCase):
         self.assertEqual(raw_lines[0], "0041:" + "CD" * 16)
         self.assertEqual(raw_lines[1], "4E9C:" + "AB12" * 16)
         self.assertTrue(self.out.read_bytes().endswith(b"\n"))
+
+
+def drop_lines(block: str, *prefixes: str) -> str:
+    return "".join(
+        line + "\n"
+        for line in block.splitlines()
+        if not line.startswith(prefixes)
+    )
+
+
+class ParserHardening(ConverterCase):
+    def test_keyword_prefix_not_parsed_as_keyword(self) -> None:
+        # BBXFOO/ENCODINGX lines must not satisfy the real attributes;
+        # the glyph is then rejected for the genuinely missing attribute.
+        for mangled, expected in (
+            ("BBX ", "BBX"),
+            ("ENCODING ", "ENCODING"),
+            ("DWIDTH ", "DWIDTH"),
+        ):
+            with self.subTest(mangled=mangled):
+                block = full_glyph(16, 1).replace(mangled, mangled.strip() + "FOO ", 1)
+                result = self.run_converter(full=[block])
+                self.assert_rejected(result, "ku16ten1")
+                self.assertIn("missing", result[2])
+                self.assertIn(expected, result[2])
+
+    def test_comment_mentioning_keywords_ignored(self) -> None:
+        block = full_glyph(16, 1).replace(
+            "BITMAP\n", "COMMENT BBX 1 1 9 9 ENCODING 1 DWIDTH 1 1\nBITMAP\n", 1
+        )
+        code, _out, err = self.run_converter(full=[block])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.output_lines(), {0x4E9C: expected_default_hex(16)})
+
+    def test_bitmap_row_keyword_text_is_data(self) -> None:
+        # A BITMAP row starting with keyword-like text is a row, not BBX;
+        # downstream hex validation rejects it naming the glyph.
+        block = full_glyph(16, 1, rows=["BBX0"] + ["0000"] * 15)
+        result = self.run_converter(full=[block])
+        self.assert_rejected(result, "ku16ten1")
+
+    def test_missing_required_attributes_rejected(self) -> None:
+        block = full_glyph(16, 1)
+        for prefix, expected in (
+            ("ENCODING", "ENCODING"),
+            ("DWIDTH", "DWIDTH"),
+            ("BBX", "BBX"),
+            ("BITMAP", "BITMAP"),
+        ):
+            with self.subTest(missing=prefix):
+                result = self.run_converter(full=[drop_lines(block, prefix)])
+                self.assert_rejected(result, "ku16ten1")
+                self.assertIn("missing", result[2])
+                self.assertIn(expected, result[2])
+
+    def test_duplicate_attributes_rejected(self) -> None:
+        block = full_glyph(16, 1)
+        cases = {
+            "ENCODING": block.replace("DWIDTH", "ENCODING 4242\nDWIDTH", 1),
+            "DWIDTH": block.replace("BBX", "DWIDTH 16 0\nBBX", 1),
+            "BBX": block.replace("BITMAP", "BBX 16 16 0 -2\nBITMAP", 1),
+            "BITMAP": block.replace("ENDCHAR", "BITMAP\nENDCHAR", 1),
+        }
+        for expected, mutated in cases.items():
+            with self.subTest(duplicate=expected):
+                result = self.run_converter(full=[mutated])
+                self.assert_rejected(result, "ku16ten1")
+                self.assertIn("duplicate", result[2])
+                self.assertIn(expected, result[2])
+
+    def test_chars_count_mismatch_both_directions(self) -> None:
+        good = bdf_text([full_glyph(16, 1)])
+        for declared in (0, 2):
+            with self.subTest(declared=declared, actual=1):
+                text = good.replace("CHARS 1", f"CHARS {declared}", 1)
+                result = self.run_raw(full=text)
+                self.assert_rejected(result, "CHARS")
+                self.assertIn(f"declares {declared}", result[2])
+                self.assertIn("contains 1", result[2])
+
+    def test_duplicate_chars_rejected(self) -> None:
+        text = bdf_text([]).replace("CHARS 0\n", "CHARS 0\nCHARS 0\n", 1)
+        result = self.run_raw(full=text)
+        self.assert_rejected(result, "duplicate CHARS")
+
+    def test_missing_startfont_rejected(self) -> None:
+        result = self.run_raw(full=bdf_text([]).replace("STARTFONT 2.1\n", "", 1))
+        self.assert_rejected(result, "STARTFONT")
+
+    def test_missing_endfont_rejected(self) -> None:
+        result = self.run_raw(full=bdf_text([]).replace("ENDFONT\n", "", 1))
+        self.assert_rejected(result, "ENDFONT")
+
+    def test_content_after_endfont_rejected(self) -> None:
+        result = self.run_raw(full=bdf_text([]) + "COMMENT trailing\n")
+        self.assert_rejected(result, "after ENDFONT")
+
+    def test_endchar_without_startchar_rejected(self) -> None:
+        text = bdf_text([full_glyph(16, 1)]).replace(
+            "STARTCHAR", "ENDCHAR\nSTARTCHAR", 1
+        )
+        result = self.run_raw(full=text)
+        self.assert_rejected(result, "ENDCHAR without STARTCHAR")
+
+    def test_attribute_outside_glyph_rejected(self) -> None:
+        text = bdf_text([]).replace("CHARS 0\n", "CHARS 0\nBBX 16 16 0 -2\n", 1)
+        result = self.run_raw(full=text)
+        self.assert_rejected(result, "outside a glyph")
+
+    def test_bbx_offset_deviation_rejected(self) -> None:
+        # FONTBOUNDINGBOX in the fixture is 16 16 0 -2; BBX offsets must
+        # match it exactly (x=0, y=-2), not merely the width/height.
+        for bbx in ((16, 16, 1, -2), (16, 16, 0, -3), (16, 16, 0, 0)):
+            with self.subTest(bbx=bbx):
+                result = self.run_converter(full=[full_glyph(16, 1, bbx=bbx)])
+                self.assert_rejected(result, "ku16ten1")
+                self.assertIn("FONTBOUNDINGBOX", result[2])
+
+    def test_font_ascent_descent_cross_check(self) -> None:
+        def with_props(ascent: int, descent: int) -> str:
+            props = (
+                "STARTPROPERTIES 2\n"
+                f"FONT_ASCENT {ascent}\n"
+                f"FONT_DESCENT {descent}\n"
+                "ENDPROPERTIES\n"
+            )
+            return bdf_text([]).replace("CHARS 0\n", props + "CHARS 0\n", 1)
+
+        code, _out, err = self.run_raw(full=with_props(14, 2))
+        self.assertEqual(code, 0, err)
+        self.out.unlink(missing_ok=True)  # the successful run wrote it
+        result = self.run_raw(full=with_props(99, 2))
+        self.assert_rejected(result, "FONT_ASCENT")
+        result = self.run_raw(full=with_props(14, 5))
+        self.assert_rejected(result, "FONT_DESCENT")
+
+    def test_invalid_utf8_rejected_with_byte_offset(self) -> None:
+        bad = self.tmp / "bad.bdf"
+        bad.write_bytes(b"STARTFONT 2.1\nCOMMENT \xff\nENDFONT\n")
+        with self.assertRaises(converter.ConverterError) as caught:
+            converter.parse_bdf(bad)
+        message = str(caught.exception)
+        self.assertIn("UTF-8", message)
+        self.assertIn("byte offset 22", message)
+
+    def test_non_decimal_integer_rejected(self) -> None:
+        block = full_glyph(16, 1).replace("ENCODING ", "ENCODING 1_0 ", 1)
+        # ENCODING now has an extra token; also try underscore-only form.
+        result = self.run_converter(full=[block])
+        self.assert_rejected(result, "ku16ten1")
+        block = full_glyph(16, 1)
+        lines = [
+            "ENCODING 1_0" if line.startswith("ENCODING") else line
+            for line in block.splitlines()
+        ]
+        result = self.run_converter(full=["\n".join(lines) + "\n"])
+        self.assert_rejected(result, "ku16ten1")
+        self.assertIn("malformed ENCODING", result[2])
+
+    def test_parse_failure_preserves_existing_output(self) -> None:
+        self.out.write_text("SENTINEL\n", encoding="utf-8")
+        result = self.run_converter(full=[full_glyph(16, 1, bbx=(16, 16, 1, -2))])
+        code, _out, err = result
+        self.assertNotEqual(code, 0)
+        self.assertIn("ku16ten1", err)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "SENTINEL\n")
 
 
 if __name__ == "__main__":
