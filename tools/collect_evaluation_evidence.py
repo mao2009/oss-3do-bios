@@ -57,6 +57,33 @@ def main(argv: list[str] | None = None) -> int:
         ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT,
         capture_output=True, text=True, check=True,
     ).stdout.strip()
+    # CR10-10/11: execution-snapshot identity + explicit skip state.
+    # The report binds HEAD + dirty/untracked state + hashes of the
+    # test definitions that will run, so a reviewer can tell exactly
+    # what was executed. Skipped checks are recorded as SKIPPED with
+    # exit_code 2 (partial) — never as a pass.
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=REPO_ROOT,
+        capture_output=True, text=True, check=True,
+    ).stdout
+    import hashlib as _hl
+    snapshot = {
+        "head": head,
+        "dirty": bool(status.strip()),
+        "status_sha256": _hl.sha256(status.encode()).hexdigest(),
+        "untracked": [l[3:] for l in status.splitlines() if l.startswith("??")],
+    }
+    for tf in sorted(REPO_ROOT.glob("tools/test_kanji_*.py")) + [
+        REPO_ROOT / "tools/test_bdf_to_kanji_hex.py",
+        REPO_ROOT / "tools/collect_evaluation_evidence.py",
+        REPO_ROOT / "tools/kanji-rom-builder/src/main.rs",
+        REPO_ROOT / "tools/kanji-rom-builder/Cargo.lock",
+        REPO_ROOT / "Makefile",
+    ]:
+        if tf.is_file():
+            snapshot[str(tf.relative_to(REPO_ROOT))] = _hl.sha256(
+                tf.read_bytes()
+            ).hexdigest()
 
     commands = [
         ("cargo-fmt-clippy-test", [
@@ -76,18 +103,27 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     results = [run(name, argv) for name, argv in commands]
-    overall = 0 if all(r["exit_code"] == 0 for r in results) else 1
+    skipped = ["make-kanji-rom-verify-repro"] if args.skip_kanji else []
+    if skipped:
+        # CR10-11: a skipped required check is a partial result,
+        # never a full pass (exit 2), and is named explicitly.
+        results.append({"name": "make-kanji-rom-verify-repro",
+                        "exit_code": 2, "seconds": 0,
+                        "output_tail": ["SKIPPED via --skip-kanji"]})
+    overall = 0 if all(r["exit_code"] == 0 for r in results) else (2 if skipped else 1)
     findings = [
         {"code": f"check:{r['name']}", "count": 1 if r["exit_code"] == 0 else 0}
         for r in results
     ]
     report = {
         "tool": "kanji-quality-collector",
-        "version": "1",
+        "version": "2",
         "head_sha": head,
         "exit_code": overall,
         "findings": findings,
         "checks": results,
+        "skipped": skipped,
+        "snapshot": snapshot,
     }
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     for r in results:

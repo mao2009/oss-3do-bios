@@ -188,6 +188,8 @@ def parse_bdf(path: Path | str) -> list[Glyph]:
     seen_startfont = False
     seen_endfont = False
     in_properties = False
+    properties_declared: int | None = None
+    properties_seen = 0
     chars_declared: int | None = None
     font_bbox: tuple[int, int, int, int] | None = None
     font_ascent: int | None = None
@@ -213,6 +215,13 @@ def parse_bdf(path: Path | str) -> list[Glyph]:
                     f"line {line_no}: expected STARTFONT as first "
                     f"non-blank line, got {line!r}"
                 )
+            if len(parts) != 2 or _strict_int(parts[1].split(".")[0]) is None \
+                    or len(parts[1].split(".")) != 2 \
+                    or _strict_int(parts[1].split(".")[1]) is None:
+                raise ConverterError(
+                    f"line {line_no}: malformed STARTFONT line {line!r} "
+                    "(expected 'STARTFONT <major>.<minor>')"
+                )
             seen_startfont = True
             continue
         if keyword == "STARTFONT":
@@ -233,7 +242,19 @@ def parse_bdf(path: Path | str) -> list[Glyph]:
             seen_endfont = True
             continue
         if in_properties:
+            if keyword != "ENDPROPERTIES":
+                properties_seen += 1
             if keyword == "ENDPROPERTIES":
+                if len(parts) != 1:
+                    raise ConverterError(
+                        f"line {line_no}: malformed ENDPROPERTIES line {line!r}"
+                    )
+                if properties_declared is not None and properties_seen != properties_declared:
+                    raise ConverterError(
+                        f"line {line_no}: STARTPROPERTIES declares "
+                        f"{properties_declared} properties but "
+                        f"{properties_seen} were given"
+                    )
                 in_properties = False
             elif keyword in ("FONT_ASCENT", "FONT_DESCENT"):
                 seen = font_ascent if keyword == "FONT_ASCENT" else font_descent
@@ -255,6 +276,14 @@ def parse_bdf(path: Path | str) -> list[Glyph]:
                     f"line {line_no}: glyph {_glyph_label(current)}: "
                     "STARTPROPERTIES inside glyph record"
                 )
+            if properties_declared is not None:
+                raise ConverterError(f"line {line_no}: duplicate STARTPROPERTIES")
+            if len(parts) != 2 or _strict_int(parts[1]) is None:
+                raise ConverterError(
+                    f"line {line_no}: malformed STARTPROPERTIES line {line!r}"
+                )
+            properties_declared = _strict_int(parts[1])
+            properties_seen = 0
             in_properties = True
             continue
         if keyword == "STARTCHAR":

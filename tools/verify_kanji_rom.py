@@ -220,6 +220,9 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
     in_bitmap = False
     seen_bitmap = False
     chars_declared: int | None = None
+    props_declared: int | None = None
+    props_seen = 0
+    in_props = False
     font_bbox: tuple[int, int, int, int] | None = None
     started = False
     ended = False
@@ -243,6 +246,19 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
             if not line:
                 continue
             if keyword == "STARTFONT":
+                ver = tokens[1] if len(tokens) == 2 else ""
+                vparts = ver.split(".")
+                ok = len(vparts) == 2
+                if ok:
+                    try:
+                        _strict_int(vparts[0]); _strict_int(vparts[1])
+                    except ValueError:
+                        ok = False
+                if not ok:
+                    failures.append(
+                        f"[bdf] {path.name} line {lineno}: malformed"
+                        f" STARTFONT {line!r}"
+                    )
                 started = True
                 continue
             failures.append(
@@ -251,6 +267,31 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
             )
             started = True
             # fall through to process this line as a normal record
+        if in_props:
+            if keyword == "ENDPROPERTIES":
+                if props_declared is not None and props_seen != props_declared:
+                    failures.append(
+                        f"[bdf] {path.name} line {lineno}: STARTPROPERTIES"
+                        f" declares {props_declared} but {props_seen} given"
+                    )
+                in_props = False
+            elif line:
+                props_seen += 1
+            continue
+        if keyword == "STARTPROPERTIES":
+            if props_declared is not None:
+                failures.append(f"[bdf] {path.name} line {lineno}: duplicate STARTPROPERTIES")
+            elif len(tokens) != 2:
+                failures.append(f"[bdf] {path.name} line {lineno}: malformed STARTPROPERTIES")
+            else:
+                try:
+                    props_declared = _strict_int(tokens[1])
+                except ValueError:
+                    failures.append(f"[bdf] {path.name} line {lineno}: malformed STARTPROPERTIES")
+                else:
+                    props_seen = 0
+                    in_props = True
+            continue
         if keyword == "STARTCHAR":
             if current is not None:
                 failures.append(
@@ -423,9 +464,22 @@ def verify_jfnt_header(rom: bytes, failures: list[str], strict: bool) -> str:
         failures.append("[jfnt] chunk extends beyond ROM size")
     if off_c >= chunk_size:
         failures.append("[jfnt] offsetCopyright outside chunk")
-    # Prefix before the chunk is unused builder space: must be zero.
-    if any(rom[:CHUNK_START]):
-        failures.append("[jfnt] nonzero bytes before JFNT chunk (0x00..0x84)")
+    # Prefix before the chunk: either all zero (official image) or
+    # exactly the experimental management-header signature
+    # (sync words + "rom2" tag, everything else zero; CR10-06).
+    prefix = rom[:CHUNK_START]
+    if any(prefix):
+        sig_ok = (
+            prefix[0x00:0x04] == (0x015A5A5A).to_bytes(4, "big")
+            and prefix[0x04:0x08] == (0x5A5A0100).to_bytes(4, "big")
+            and prefix[0x28:0x2C] == b"rom2"
+            and not any(prefix[0x08:0x28])
+            and not any(prefix[0x2C:])
+        )
+        if not sig_ok:
+            failures.append(
+                "[jfnt] nonzero/garbage bytes before JFNT chunk (0x00..0x84)"
+            )
     # Header padding between the last field (0x74) and offsetHbitmap.
     if any(rom[CHUNK_START + 0x74:CHUNK_START + HEADER_LENGTH]):
         failures.append("[jfnt] nonzero header padding bytes (0x74..0x84)")

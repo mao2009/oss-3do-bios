@@ -451,6 +451,22 @@ class ParserHardening(ConverterCase):
         result = self.run_raw(full=with_props(14, 5))
         self.assert_rejected(result, "FONT_DESCENT")
 
+    def test_properties_count_mismatch_rejected(self) -> None:
+        text = bdf_text([]).replace("CHARS 0\n", "STARTPROPERTIES 3\nFONT_ASCENT 14\nENDPROPERTIES\nCHARS 0\n", 1)
+        result = self.run_raw(full=text)
+        self.assert_rejected(result, "STARTPROPERTIES declares 3")
+
+    def test_duplicate_startproperties_rejected(self) -> None:
+        text = bdf_text([]).replace("CHARS 0\n", "STARTPROPERTIES 0\nENDPROPERTIES\nSTARTPROPERTIES 0\nENDPROPERTIES\nCHARS 0\n", 1)
+        result = self.run_raw(full=text)
+        self.assert_rejected(result, "duplicate STARTPROPERTIES")
+
+    def test_malformed_startfont_rejected(self) -> None:
+        for bad in ("STARTFONT\n", "STARTFONT x.y\n", "STARTFONT 2\n"):
+            with self.subTest(bad=bad.strip()):
+                result = self.run_raw(full=bdf_text([]).replace("STARTFONT 2.1\n", bad, 1))
+                self.assert_rejected(result, "STARTFONT")
+
     def test_invalid_utf8_rejected_with_byte_offset(self) -> None:
         bad = self.tmp / "bad.bdf"
         bad.write_bytes(b"STARTFONT 2.1\nCOMMENT \xff\nENDFONT\n")

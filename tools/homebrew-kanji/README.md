@@ -7,8 +7,11 @@ has run on hardware or in an emulator as a disc title.
 ## What this is
 
 - `kanji_probe.c` — freestanding probe: writes a signature page at
-  DRAM `0x00180000`, scans candidate ROM2 bases for the `JFNT` magic
-  and records hits. It intentionally does **not** assume a guest
+  DRAM `0x00180000`, scans candidate ROM2 bases for the `JFNT` magic,
+  records hits, and (Round 11) also records the JFNT chunk_size
+  word and byte sums of the first full/half glyph slots —
+  byte-level read evidence beyond the magic, for when disc
+  boot is unblocked. It intentionally does **not** assume a guest
   ROM2 mapping address and does not use any Portfolio font API
   (direct-read verification only; API rendering remains future work).
   Its own embedded candidate table is not font data.

@@ -83,3 +83,22 @@ Round 9 workers silently ran the parent model (specification
 omitted). Round 10 specified and verified the model, but the
 provider quota refused execution (429). Both rounds' final code was
 additionally covered by independent read-only review either way.
+
+## Round 11 addendum
+
+- Worker model assignment: **MODEL_ASSIGNMENT_FAILED** again —
+  `opencode-go/beam-contributor` was specified and verified in
+  session logs (`modelId=beam-contributor`, backend
+  `muse-spark-1.3-contributor`), but all six launches failed at turn
+  0 with 429 rate_limit_error. Supervisor implemented directly;
+  worker results are not claimed.
+- Collector v2 (`tools/collect_evaluation_evidence.py`): records an
+  execution snapshot (HEAD, dirty flag, `git status --porcelain`
+  SHA-256, untracked list, hashes of test definitions/collector/
+  builder/Makefile) and separates SKIPPED (exit 2, named) from PASS.
+- Feedback filed (GitHub): agent-evaluator-rs #15 (AE-F09:
+  snapshot identity, skipped-required semantics, analyzer evidence
+  kinds, stable evidence IDs, collector pinning); agent-enforcer-rs
+  #7 (protect trusted collectors/evidence stores); BiosDevKit #57
+  (generic ROM header/provenance validation contracts). No evaluator
+  or enforcer code was modified here; no policy was relaxed.

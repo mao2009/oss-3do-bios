@@ -59,4 +59,9 @@ jobs:
       # `make test`, so the BIOS build/test path never depends on the
       # network; the existing gates above are unchanged.
       - name: Build official Kanji ROM
-        run: make kanji-rom verify-kanji-rom kanji-rom-repro
+        run: |
+          make kanji-rom verify-kanji-rom kanji-rom-repro
+          KANJI_BDF_DIR="$PWD/build/kanji-font" python3 tools/test_kanji_rom_roundtrip.py
+          python3 tools/test_bdf_to_kanji_hex.py
+          python3 tools/test_kanji_output_safety.py
+          python3 tools/test_kanji_make_transactional.py

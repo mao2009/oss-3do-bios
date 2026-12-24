@@ -40,6 +40,30 @@ const EXPECTED_STRICT_INPUT_GLYPHS: [(&str, i64, &str); 3] = [
     ("half-ascii", 95, "shnm8x16a.bdf"),
     ("half-katakana", 63, "shnm8x16r.bdf"),
 ];
+/// CR10-08: SHA-256 of each official input BDF, computed
+/// independently from the verified shinonome-0.9.11p1 archive
+/// extraction. A manifest claiming any other input hash is a
+/// forged provenance claim and is rejected; the pinned output
+/// HEX hash alone was never sufficient to bind inputs.
+const EXPECTED_INPUT_SHA256: [(&str, &str); 3] = [
+    (
+        "full",
+        "9965accd5bdbe03bf9395b8dd26dfa4465f4ffa6e9f447c5cb8258644fa1f468",
+    ),
+    (
+        "half-ascii",
+        "41978f8654d341930dde4003b27c52792206a2b7b2b9099512e082bd083dd995",
+    ),
+    (
+        "half-katakana",
+        "26eae5a2a057c5756b26f6343f235c0967996e6c1316eff38b94ccc31396d078",
+    ),
+];
+/// CR10-09: the exact structured licence text emitted by the
+/// converter (tools/bdf_to_kanji_hex.py MANIFEST_LICENSE_TEXT).
+/// Compared for equality — never by substring — so a manifest
+/// merely mentioning "Public Domain" cannot pass.
+const EXPECTED_MANIFEST_LICENSE_TEXT: &str = "Shinonome Gothic 16 glyphs are effectively Public Domain per the upstream LICENSE (the authors declare they will not exercise their rights); the glyphs are not relicensed as MIT.";
 
 /// Provenance of the generated ROM, selected explicitly via `--source`.
 /// There is no auto-detection from the input contents.
@@ -178,10 +202,10 @@ fn verify_manifest_bytes(
             m.license_id
         ));
     }
-    if !m.license_text.contains("Public Domain") {
+    if m.license_text != EXPECTED_MANIFEST_LICENSE_TEXT {
         return Err(format!(
-            "manifest license_text does not state Public Domain basis: {:?}",
-            m.license_text
+            "manifest license_text mismatch: expected {:?}, got {:?}",
+            EXPECTED_MANIFEST_LICENSE_TEXT, m.license_text
         ));
     }
     if m.font_version != "0.9.11p1" {
@@ -233,6 +257,17 @@ fn verify_manifest_bytes(
                 entry.glyphs
             ));
         }
+        let expected_hash = EXPECTED_INPUT_SHA256
+            .iter()
+            .find(|(r, _)| *r == role)
+            .map(|(_, h)| *h)
+            .unwrap_or("");
+        if entry.sha256 != expected_hash {
+            return Err(format!(
+                "manifest inputs[{role:?}] sha256 mismatch: expected {expected_hash}, got {}",
+                entry.sha256
+            ));
+        }
     }
     if m.output_lines != 7037 {
         return Err(format!(
@@ -262,21 +297,68 @@ fn verify_manifest_bytes(
 /// pre-existing destination is left untouched.
 fn write_atomic(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = format!("{path}.tmp{}", process::id());
-    let result = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    // CR10-07: unique temp name (pid + process-wide counter +
+    // sub-second time), created exclusively; only a file this
+    // call created is ever removed on failure.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut created: Option<String> = None;
+    let mut last_err: Option<std::io::Error> = None;
+    for _ in 0..16 {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = format!("{path}.tmp{}.{n}.{nanos}", process::id());
+        match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
+            .open(&tmp)
+        {
+            Ok(mut f) => {
+                let result = f.write_all(bytes).and_then(|()| f.sync_all());
+                drop(f);
+                if result.is_ok() {
+                    created = Some(tmp);
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                    return result;
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
     }
-    result
+    let tmp = match created {
+        Some(t) => t,
+        None => {
+            return Err(last_err.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, "temp file collision")
+            }))
+        }
+    };
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // Best-effort parent-directory sync so the rename itself is
+    // durable (POSIX/Linux). On platforms where directory sync is
+    // unsupported this is a no-op error intentionally ignored:
+    // the rename is still atomic w.r.t. concurrent readers.
+    let parent = std::path::Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    if let Ok(dir) = fs::File::open(&parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Parse full argv (including program name at index 0).
@@ -290,11 +372,14 @@ fn write_atomic(path: &str, bytes: &[u8]) -> std::io::Result<()> {
 /// `--source shinonome` requires `--manifest` (CR-01: no bare
 /// self-declaration); `--strict` additionally requires both and
 /// pins the manifest to the known HEX hash.
-fn parse_args(args: &[String]) -> Result<(String, String, Source, Option<String>, bool), i32> {
+type ParsedArgs = (String, String, Source, Option<String>, bool, bool);
+
+fn parse_args(args: &[String]) -> Result<ParsedArgs, i32> {
     let mut positionals: Vec<String> = Vec::new();
     let mut requested: Option<&str> = None;
     let mut manifest: Option<String> = None;
     let mut strict = false;
+    let mut management_header = false;
     let mut iter = args.iter().skip(1).peekable();
     while let Some(arg) = iter.next() {
         if arg == "--source" {
@@ -327,6 +412,11 @@ fn parse_args(args: &[String]) -> Result<(String, String, Source, Option<String>
                 return Err(2);
             }
             strict = true;
+        } else if arg == "--management-header" {
+            if management_header {
+                return Err(2);
+            }
+            management_header = true;
         } else if arg.starts_with('-') && arg.len() > 1 {
             return Err(2);
         } else {
@@ -354,6 +444,7 @@ fn parse_args(args: &[String]) -> Result<(String, String, Source, Option<String>
         source,
         manifest,
         strict,
+        management_header,
     ))
 }
 
@@ -573,6 +664,24 @@ fn write_jfnt_header(rom: &mut [u8]) {
     }
 }
 
+/// Experimental (CR10-06 follow-up, Round 11): write the minimal
+/// ROM management/volume-header signature in the 132 bytes before
+/// the JFNT chunk — sync words at 0x00/0x04 and the "rom2" tag at
+/// 0x28, all other prefix bytes zero. Field semantics were inferred
+/// from structural comparison (nonzero-field offsets/sizes only);
+/// no genuine-ROM data is copied. With this header, 5DO 1.27.0
+/// classifies the image as a secondary Kanji ROM and its guest
+/// behaviour matches the genuine-ROM run on the tested title
+/// (see docs/KANJI_RUNTIME_COMPAT.md Round-11 addendum). This is
+/// OFF by default: enabling it changes the ROM hash, so adopting
+/// it for the official image requires an Owner decision (CR09-01
+/// hash-change record).
+fn write_management_header(rom: &mut [u8]) {
+    rom[0x00..0x04].copy_from_slice(&0x015A5A5Au32.to_be_bytes());
+    rom[0x04..0x08].copy_from_slice(&0x5A5A0100u32.to_be_bytes());
+    rom[0x28..0x2C].copy_from_slice(b"rom2");
+}
+
 fn write_u32_be(rom: &mut [u8], off: usize, val: u32) {
     rom[off..off + 4].copy_from_slice(&val.to_be_bytes());
 }
@@ -599,20 +708,21 @@ fn reject_no_stored_glyphs(included: usize) -> Result<(), &'static str> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let (input_path, output_path, source, manifest_path, strict) = match parse_args(&args) {
-        Ok(parsed) => parsed,
-        Err(code) => {
-            let prog = args
-                .first()
-                .map(String::as_str)
-                .unwrap_or("kanji-rom-builder");
-            eprintln!(
-                "usage: {} <unifont.hex> <output.bin> [--source unifont|shinonome|custom] [--manifest <path> [--strict]]",
+    let (input_path, output_path, source, manifest_path, strict, management_header) =
+        match parse_args(&args) {
+            Ok(parsed) => parsed,
+            Err(code) => {
+                let prog = args
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("kanji-rom-builder");
+                eprintln!(
+                "usage: {} <unifont.hex> <output.bin> [--source unifont|shinonome|custom] [--manifest <path> [--strict]] [--management-header]",
                 prog
             );
-            process::exit(code);
-        }
-    };
+                process::exit(code);
+            }
+        };
     let copyright = source.copyright();
     if let Err(e) = validate_copyright(copyright) {
         eprintln!("error: {e}");
@@ -647,6 +757,9 @@ fn main() {
 
     let mut rom = vec![0u8; ROM_SIZE];
     write_jfnt_header(&mut rom);
+    if management_header {
+        write_management_header(&mut rom);
+    }
 
     let mut included = 0usize;
     let mut missing = 0usize;
@@ -1034,6 +1147,7 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Unifont,
                 None,
+                false,
                 false
             ))
         );
@@ -1096,6 +1210,7 @@ mod tests {
                     "out.bin".to_string(),
                     Source::Shinonome,
                     Some("m.json".to_string()),
+                    false,
                     false
                 )),
                 "args: {args:?}"
@@ -1124,6 +1239,7 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Unifont,
                 None,
+                false,
                 false
             ))
         );
@@ -1134,6 +1250,7 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Unifont,
                 None,
+                false,
                 false
             ))
         );
@@ -1302,6 +1419,7 @@ mod tests {
                     "out.bin".to_string(),
                     Source::Shinonome,
                     Some("m.json".to_string()),
+                    false,
                     false
                 )),
                 "args: {args:?}"
@@ -1324,7 +1442,8 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Shinonome,
                 Some("m.json".to_string()),
-                true
+                true,
+                false
             ))
         );
         // --manifest requires --source shinonome (explicit or default).
@@ -1441,12 +1560,12 @@ mod tests {
         format_version: i64,
         glyphs: [i64; 3],
     ) -> String {
-        let h0 = "0".repeat(64);
-        let h1 = "1".repeat(64);
-        let h2 = "2".repeat(64);
+        let h0 = EXPECTED_INPUT_SHA256[0].1;
+        let h1 = EXPECTED_INPUT_SHA256[1].1;
+        let h2 = EXPECTED_INPUT_SHA256[2].1;
         format!(
-            "{{\"format_version\": {format_version}, \"font_name\": \"{font_name}\", \"font_version\": \"0.9.11p1\", \"license_id\": \"{license_id}\", \"license_text\": \"effectively Public Domain (synthetic test)\", \"inputs\": [{{\"file\": \"shnmk16.bdf\", \"sha256\": \"{h0}\", \"glyphs\": {}, \"role\": \"full\"}}, {{\"file\": \"shnm8x16a.bdf\", \"sha256\": \"{h1}\", \"glyphs\": {}, \"role\": \"half-ascii\"}}, {{\"file\": \"shnm8x16r.bdf\", \"sha256\": \"{h2}\", \"glyphs\": {}, \"role\": \"half-katakana\"}}], \"output_sha256\": \"{output_sha256}\", \"output_lines\": 7037, \"format\": \"unicode-hex-1bpp-rows\"}}",
-            glyphs[0], glyphs[1], glyphs[2]
+            "{{\"format_version\": {format_version}, \"font_name\": \"{font_name}\", \"font_version\": \"0.9.11p1\", \"license_id\": \"{license_id}\", \"license_text\": \"{}\", \"inputs\": [{{\"file\": \"shnmk16.bdf\", \"sha256\": \"{h0}\", \"glyphs\": {}, \"role\": \"full\"}}, {{\"file\": \"shnm8x16a.bdf\", \"sha256\": \"{h1}\", \"glyphs\": {}, \"role\": \"half-ascii\"}}, {{\"file\": \"shnm8x16r.bdf\", \"sha256\": \"{h2}\", \"glyphs\": {}, \"role\": \"half-katakana\"}}], \"output_sha256\": \"{output_sha256}\", \"output_lines\": 7037, \"format\": \"unicode-hex-1bpp-rows\"}}",
+            EXPECTED_MANIFEST_LICENSE_TEXT, glyphs[0], glyphs[1], glyphs[2]
         )
     }
     #[test]
@@ -1560,6 +1679,28 @@ mod tests {
         assert!(err.contains("not 64 lowercase hex"), "{err}");
     }
     #[test]
+    fn manifest_forged_input_hash_rejected() {
+        // CR10-08: a manifest claiming invented input hashes (even
+        // with the correct pinned output hash declared) is rejected.
+        let hex_bytes = b"0041:00112233445566778899AABBCCDDEEFF\n";
+        let good_sha = sha256_hex(hex_bytes);
+        let good = synthetic_manifest(
+            &good_sha,
+            "Shinonome Gothic 16",
+            "PublicDomain-Shinonome",
+            1,
+            [6879, 95, 63],
+        );
+        let forged = good.replace(EXPECTED_INPUT_SHA256[0].1, &"f".repeat(64));
+        let err = verify_manifest_bytes(forged.as_bytes(), hex_bytes, &good_sha).unwrap_err();
+        assert!(err.contains("inputs[\"full\"] sha256 mismatch"), "{err}");
+        // Substring-only licence text (mentions Public Domain but is
+        // not the exact structured text) is rejected (CR10-09).
+        let loose = good.replace(EXPECTED_MANIFEST_LICENSE_TEXT, "Public Domain");
+        let err = verify_manifest_bytes(loose.as_bytes(), hex_bytes, &good_sha).unwrap_err();
+        assert!(err.contains("license_text mismatch"), "{err}");
+    }
+    #[test]
     fn custom_source_selector_and_copyright() {
         assert_eq!(select_source(Some("custom")), Some(Source::Custom));
         assert_eq!(Source::Custom.name(), "custom");
@@ -1576,6 +1717,7 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Custom,
                 None,
+                false,
                 false
             ))
         );
@@ -1591,5 +1733,38 @@ mod tests {
             ])),
             Err(2)
         );
+    }
+    #[test]
+    fn management_header_flag_and_bytes() {
+        // Parse: flag accepted (with shinonome+manifest), duplicate rejected.
+        assert!(parse_args(&argv(&[
+            "prog",
+            "--source",
+            "shinonome",
+            "--manifest",
+            "m.json",
+            "--management-header",
+            "in.hex",
+            "out.bin"
+        ]))
+        .is_ok());
+        assert_eq!(
+            parse_args(&argv(&[
+                "prog",
+                "--management-header",
+                "--management-header",
+                "in.hex",
+                "out.bin"
+            ])),
+            Err(2)
+        );
+        // Bytes: only the signature words + rom2 tag are written.
+        let mut rom = vec![0u8; ROM_SIZE];
+        write_management_header(&mut rom);
+        assert_eq!(&rom[0x00..0x04], &0x015A5A5Au32.to_be_bytes());
+        assert_eq!(&rom[0x04..0x08], &0x5A5A0100u32.to_be_bytes());
+        assert_eq!(&rom[0x28..0x2C], b"rom2");
+        assert!(rom[0x08..0x28].iter().all(|b| *b == 0));
+        assert!(rom[0x2C..0x84].iter().all(|b| *b == 0));
     }
 }

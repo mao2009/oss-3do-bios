@@ -153,16 +153,26 @@ test-biosdevkit-strict: $(TARGET).bin $(TARGET).elf
 	    $(if $(BIOSDEVKIT_SOURCE),--source $(BIOSDEVKIT_SOURCE),) \
 	    $(if $(BIOSDEVKIT),--biosdevkit $(BIOSDEVKIT),)
 
-# --- Kanji ROM (official Shinonome path; CR-05/CR-06) ---------------------
+# --- Kanji ROM (official Shinonome path; CR-05/CR-06, CR10-01/02/03) ----
 # Network-dependent and deliberately NOT a dependency of `all` or `test`:
 # the default BIOS build/test path must never break because openlab.jp is
 # unreachable.  See docs/KANJI.md for the procedure and expected hashes.
 #
-# Integration dependency: `kanji-rom` passes `--manifest` to both the
-# converter and the builder and `--strict` to the builder; those flags
-# land with the builder/converter manifest work, and `verify-kanji-rom`
-# needs tools/verify_kanji_rom.py.  On a tree without them these targets
-# fail loudly at the converter/builder/verifier step.
+# Transactional generation (CR10-01): every artifact is produced and
+# verified inside a unique staging directory; only after size/hash/
+# verifier checks pass is the whole generation published by moving it
+# into a content-addressed generations/<rom-sha256>/ directory and
+# atomically switching the `current` symlink (rename of a symlink is
+# the single commit point; generations are immutable once published).
+# A failed run leaves the previous `current` generation untouched.
+# Individual file renames alone are NOT claimed as a multi-file
+# transaction — the symlink swing is the commit point.
+#
+# Concurrency (CR10-02): staging/download/extraction use unique
+# mktemp names; the archive cache file itself is only ever replaced
+# by rename; generations are content-addressed so parallel identical
+# builds converge. Last publisher wins the `current` swing, which is
+# safe because every published generation is complete and verified.
 SHINONOME_URL ?= http://openlab.jp/efont/dist/shinonome/shinonome-0.9.11p1.tar.bz2
 # Optional HTTPS mirror, tried only if the primary download fails.
 # (Unverified from the Round-10 dev host: https://openlab.jp returned
@@ -174,95 +184,106 @@ SHINONOME_URL_HTTPS ?=
 # SHA-256-verified before use).
 SHINONOME_ARCHIVE_LOCAL ?=
 SHINONOME_SHA256 := 95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f
-# CR09-01: expected output hashes, ENFORCED by kanji-rom. Changing
-# these requires recorded justification (byte range, glyph/license
-# impact, independent verification + review) — never edit them merely
-# to make a build pass.
+# CR09-01/CR10: expected output hashes, ENFORCED by kanji-rom before
+# publication. Changing these requires recorded justification (byte
+# range, glyph/license impact, independent verification + review).
 EXPECTED_HEX_SHA256 := 9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764
 EXPECTED_ROM_SHA256 := 19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2
 KANJI_DIR ?= $(BUILD)/kanji-font
 KANJI_ARCHIVE := $(KANJI_DIR)/shinonome-0.9.11p1.tar.bz2
-KANJI_EXTRACT_DIR := $(KANJI_DIR)/shinonome-0.9.11
+KANJI_GENERATIONS := $(KANJI_DIR)/generations
+KANJI_CURRENT := $(KANJI_DIR)/current
+KANJI_MANIFEST := $(KANJI_CURRENT)/shinonome-0.9.11p1.manifest.json
+KANJI_HEX := $(KANJI_CURRENT)/shinonome.hex
+KANJI_ROM := $(KANJI_CURRENT)/kanji-rom.bin
 KANJI_BDF_FULL := $(KANJI_DIR)/shnmk16.bdf
 KANJI_BDF_HALF_ASCII := $(KANJI_DIR)/shnm8x16a.bdf
 KANJI_BDF_HALF_KATAKANA := $(KANJI_DIR)/shnm8x16r.bdf
-KANJI_MANIFEST := $(KANJI_DIR)/shinonome-0.9.11p1.manifest.json
-KANJI_HEX := $(KANJI_DIR)/shinonome.hex
-KANJI_ROM := $(KANJI_DIR)/kanji-rom.bin
 KANJI_ROM_SIZE := 1048576
 KANJI_REPRO_DIR := $(KANJI_DIR)/repro2
 
 $(KANJI_DIR):
 	mkdir -p $(KANJI_DIR)
 
-# Download (unless already present), checksum-verify, extract, and stage
-# the three BDFs in $(KANJI_DIR).  A curl failure and a checksum mismatch
-# are reported distinctly; either aborts the build.
+# Acquisition + extraction are staged per-invocation, then the three
+# BDFs are published into $(KANJI_DIR) by rename. The cached archive
+# is written via a unique temp file + rename and is re-verified with
+# SHA-256 on every run before use (download failure, local-copy
+# failure, HTTPS-mirror failure and checksum mismatch are distinct).
 kanji-font: | $(KANJI_DIR)
-	@if [ -f "$(KANJI_ARCHIVE)" ]; then \
+	@set -e; \
+	stage=$$(mktemp -d "$(KANJI_DIR)/.fontstage.XXXXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	if [ -f "$(KANJI_ARCHIVE)" ]; then \
 	    echo "kanji-font: reusing cached $(KANJI_ARCHIVE) (verified below)"; \
 	elif [ -n "$(SHINONOME_ARCHIVE_LOCAL)" ]; then \
 	    echo "kanji-font: copying local archive $(SHINONOME_ARCHIVE_LOCAL)"; \
-	    cp "$(SHINONOME_ARCHIVE_LOCAL)" "$(KANJI_ARCHIVE).tmp" || { \
-	        echo "error: kanji font LOCAL COPY failed from $(SHINONOME_ARCHIVE_LOCAL)" >&2; \
-	        rm -f "$(KANJI_ARCHIVE).tmp"; exit 1; }; \
-	    mv "$(KANJI_ARCHIVE).tmp" "$(KANJI_ARCHIVE)"; \
+	    tmp=$$(mktemp "$(KANJI_DIR)/.archive.XXXXXXXX"); \
+	    cp "$(SHINONOME_ARCHIVE_LOCAL)" "$$tmp"; \
+	    mv "$$tmp" "$(KANJI_ARCHIVE)"; \
 	else \
-	    curl --fail --silent --show-error --max-time 120 \
-	        -o "$(KANJI_ARCHIVE).tmp" "$(SHINONOME_URL)" || { \
+	    tmp=$$(mktemp "$(KANJI_DIR)/.archive.XXXXXXXX"); \
+	    if ! curl --fail --silent --show-error --max-time 120 -o "$$tmp" "$(SHINONOME_URL)"; then \
 	        rc=$$?; \
-	        if [ -n "$(SHINONOME_URL_HTTPS)" ]; then \
-	            echo "warning: primary DOWNLOAD failed (curl exit $$rc); trying HTTPS mirror" >&2; \
-	            curl --fail --silent --show-error --max-time 120 \
-	                -o "$(KANJI_ARCHIVE).tmp" "$(SHINONOME_URL_HTTPS)" || { \
-	                rc2=$$?; \
-	                echo "error: kanji font DOWNLOAD failed (primary curl exit $$rc, HTTPS mirror curl exit $$rc2)" >&2; \
-	                rm -f "$(KANJI_ARCHIVE).tmp"; exit $$rc2; }; \
+	        if [ -n "$(SHINONOME_URL_HTTPS)" ] && curl --fail --silent --show-error --max-time 120 -o "$$tmp" "$(SHINONOME_URL_HTTPS)"; then \
+	            echo "warning: primary DOWNLOAD failed (curl exit $$rc); HTTPS mirror used" >&2; \
 	        else \
 	            echo "error: kanji font DOWNLOAD failed (curl exit $$rc) from $(SHINONOME_URL)" >&2; \
-	            rm -f "$(KANJI_ARCHIVE).tmp"; exit $$rc; \
-	        fi; }; \
-	    mv "$(KANJI_ARCHIVE).tmp" "$(KANJI_ARCHIVE)"; \
-	fi
-	@printf '%s  %s\n' '$(SHINONOME_SHA256)' '$(KANJI_ARCHIVE)' | sha256sum -c - || { \
+	            rm -f "$$tmp"; exit $$rc; \
+	        fi; \
+	    fi; \
+	    mv "$$tmp" "$(KANJI_ARCHIVE)"; \
+	fi; \
+	printf '%s  %s\n' '$(SHINONOME_SHA256)' '$(KANJI_ARCHIVE)' | sha256sum -c - || { \
 	    echo "error: kanji font CHECKSUM mismatch for $(KANJI_ARCHIVE)" >&2; \
 	    echo "error: expected SHA-256 $(SHINONOME_SHA256); delete the file and re-run make kanji-font" >&2; \
-	    exit 1; }
-	tar -xjf "$(KANJI_ARCHIVE)" -C "$(KANJI_DIR)"
-	cp "$(KANJI_EXTRACT_DIR)/bdf/shnmk16.bdf" \
-	   "$(KANJI_EXTRACT_DIR)/bdf/shnm8x16a.bdf" \
-	   "$(KANJI_EXTRACT_DIR)/bdf/shnm8x16r.bdf" \
-	   "$(KANJI_DIR)/"
+	    exit 1; }; \
+	tar -xjf "$(KANJI_ARCHIVE)" -C "$$stage"; \
+	for f in shnmk16.bdf shnm8x16a.bdf shnm8x16r.bdf; do \
+	    cp "$$stage/shinonome-0.9.11/bdf/$$f" "$(KANJI_DIR)/.$$f.tmp.$$$$"; \
+	    mv "$(KANJI_DIR)/.$$f.tmp.$$$$" "$(KANJI_DIR)/$$f"; \
+	done; \
+	echo "kanji-font: staged BDFs published to $(KANJI_DIR)"
 
-# Convert + build the official ROM, then enforce size AND the
-# expected HEX/ROM SHA-256 values (CR09-01).  Hashes are computed by
-# this Makefile with sha256sum, never parsed from builder output.
+# Transactional official build (CR10-01/02/03): build+verify in a
+# unique staging dir, then publish a complete immutable generation
+# and swing `current` atomically. Cargo runs --locked (CR10-03).
 kanji-rom: kanji-font
+	@set -e; \
+	stage=$$(mktemp -d "$(KANJI_DIR)/.stage.XXXXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
 	python3 tools/bdf_to_kanji_hex.py \
 	    --full $(KANJI_BDF_FULL) \
 	    --half-ascii $(KANJI_BDF_HALF_ASCII) \
 	    --half-katakana $(KANJI_BDF_HALF_KATAKANA) \
-	    --out $(KANJI_HEX) \
-	    --manifest $(KANJI_MANIFEST)
-	cargo run --release --manifest-path tools/kanji-rom-builder/Cargo.toml -- \
-	    --source shinonome --manifest $(KANJI_MANIFEST) --strict \
-	    $(KANJI_HEX) $(KANJI_ROM)
-	@test "$$(wc -c < "$(KANJI_ROM)" | tr -d ' ')" = "$(KANJI_ROM_SIZE)" || { \
-	    echo "error: kanji ROM size mismatch for $(KANJI_ROM) (expected $(KANJI_ROM_SIZE) bytes)" >&2; \
-	    exit 1; }
-	@printf '%s  %s\n' '$(EXPECTED_HEX_SHA256)' '$(KANJI_HEX)' | sha256sum -c - || { \
-	    echo "error: kanji HEX HASH mismatch (expected $(EXPECTED_HEX_SHA256))" >&2; \
-	    echo "error: refusing to accept generated HEX; see EXPECTED_HEX_SHA256 note in Makefile" >&2; \
-	    exit 1; }
-	@printf '%s  %s\n' '$(EXPECTED_ROM_SHA256)' '$(KANJI_ROM)' | sha256sum -c - || { \
-	    echo "error: kanji ROM HASH mismatch (expected $(EXPECTED_ROM_SHA256))" >&2; \
-	    echo "error: refusing to accept generated ROM; see EXPECTED_ROM_SHA256 note in Makefile" >&2; \
-	    exit 1; }
-	@echo "kanji-rom: expected HEX+ROM SHA-256 enforced OK"
-	sha256sum $(KANJI_HEX) $(KANJI_MANIFEST) $(KANJI_ROM)
+	    --out "$$stage/shinonome.hex" \
+	    --manifest "$$stage/shinonome-0.9.11p1.manifest.json"; \
+	cargo run --locked --release --manifest-path tools/kanji-rom-builder/Cargo.toml -- \
+	    --source shinonome --manifest "$$stage/shinonome-0.9.11p1.manifest.json" --strict \
+	    "$$stage/shinonome.hex" "$$stage/kanji-rom.bin"; \
+	test "$$(wc -c < "$$stage/kanji-rom.bin" | tr -d ' ')" = "$(KANJI_ROM_SIZE)" || { \
+	    echo "error: kanji ROM size mismatch in staging (expected $(KANJI_ROM_SIZE) bytes)" >&2; exit 1; }; \
+	printf '%s  %s\n' '$(EXPECTED_HEX_SHA256)' "$$stage/shinonome.hex" | sha256sum -c - || { \
+	    echo "error: kanji HEX HASH mismatch (expected $(EXPECTED_HEX_SHA256)); refusing publication" >&2; exit 1; }; \
+	printf '%s  %s\n' '$(EXPECTED_ROM_SHA256)' "$$stage/kanji-rom.bin" | sha256sum -c - || { \
+	    echo "error: kanji ROM HASH mismatch (expected $(EXPECTED_ROM_SHA256)); refusing publication" >&2; exit 1; }; \
+	python3 tools/verify_kanji_rom.py --strict-shinonome \
+	    --bdf-full $(KANJI_BDF_FULL) --bdf-half-ascii $(KANJI_BDF_HALF_ASCII) \
+	    --bdf-half-katakana $(KANJI_BDF_HALF_KATAKANA) \
+	    --hex "$$stage/shinonome.hex" --rom "$$stage/kanji-rom.bin"; \
+	rom_sha=$$(sha256sum "$$stage/kanji-rom.bin" | awk '{print $$1}'); \
+	gen="$(KANJI_GENERATIONS)/$$rom_sha"; \
+	mkdir -p "$$gen"; \
+	for f in shinonome.hex shinonome-0.9.11p1.manifest.json kanji-rom.bin; do \
+	    cp "$$stage/$$f" "$$gen/.$$f.tmp.$$$$"; \
+	    mv "$$gen/.$$f.tmp.$$$$" "$$gen/$$f"; \
+	done; \
+	ln -sfn "generations/$$rom_sha" "$(KANJI_DIR)/.current.tmp.$$$$"; \
+	mv -Tf "$(KANJI_DIR)/.current.tmp.$$$$" "$(KANJI_CURRENT)"; \
+	echo "kanji-rom: published generation $$rom_sha via $(KANJI_CURRENT)"; \
+	sha256sum "$$gen/shinonome.hex" "$$gen/shinonome-0.9.11p1.manifest.json" "$$gen/kanji-rom.bin"
 
-# Independent verifier (tools/verify_kanji_rom.py): re-derives the
-# expected HEX/ROM content from the BDFs and compares, in strict mode.
+# Independent verifier against the published generation.
 verify-kanji-rom: kanji-rom
 	python3 tools/verify_kanji_rom.py --strict-shinonome \
 	    --bdf-full $(KANJI_BDF_FULL) \
@@ -271,26 +292,19 @@ verify-kanji-rom: kanji-rom
 	    --hex $(KANJI_HEX) \
 	    --rom $(KANJI_ROM)
 
-# Reproducibility gate: convert and build a second time into a separate
-# directory ($(KANJI_DIR)/repro2, reusing the already-extracted BDFs)
-# and require byte-identical HEX and ROM.
+# Reproducibility gate (CR10-02): a second, independent build rooted
+# at $(KANJI_REPRO_DIR) (its own staging/generations/current), reusing
+# the verified archive via SHINONOME_ARCHIVE_LOCAL, byte-compared
+# against the published generation.
 kanji-rom-repro: kanji-rom
-	@mkdir -p $(KANJI_REPRO_DIR)
-	python3 tools/bdf_to_kanji_hex.py \
-	    --full $(KANJI_BDF_FULL) \
-	    --half-ascii $(KANJI_BDF_HALF_ASCII) \
-	    --half-katakana $(KANJI_BDF_HALF_KATAKANA) \
-	    --out $(KANJI_REPRO_DIR)/shinonome.hex \
-	    --manifest $(KANJI_REPRO_DIR)/shinonome-0.9.11p1.manifest.json
-	cargo run --release --manifest-path tools/kanji-rom-builder/Cargo.toml -- \
-	    --source shinonome --manifest $(KANJI_REPRO_DIR)/shinonome-0.9.11p1.manifest.json --strict \
-	    $(KANJI_REPRO_DIR)/shinonome.hex $(KANJI_REPRO_DIR)/kanji-rom.bin
-	@cmp $(KANJI_HEX) $(KANJI_REPRO_DIR)/shinonome.hex || { \
+	@$(MAKE) --no-print-directory kanji-rom \
+	    KANJI_DIR=$(KANJI_REPRO_DIR) SHINONOME_ARCHIVE_LOCAL=$(KANJI_ARCHIVE)
+	@cmp $(KANJI_HEX) $(KANJI_REPRO_DIR)/current/shinonome.hex || { \
 	    echo "error: kanji HEX differs between $(KANJI_DIR) and $(KANJI_REPRO_DIR)" >&2; exit 1; }
-	@cmp $(KANJI_ROM) $(KANJI_REPRO_DIR)/kanji-rom.bin || { \
+	@cmp $(KANJI_ROM) $(KANJI_REPRO_DIR)/current/kanji-rom.bin || { \
 	    echo "error: kanji ROM differs between $(KANJI_DIR) and $(KANJI_REPRO_DIR)" >&2; exit 1; }
-	@echo "kanji-rom-repro: PASS ($(KANJI_ROM) and $(KANJI_REPRO_DIR)/kanji-rom.bin are byte-identical)"
-	sha256sum $(KANJI_ROM) $(KANJI_REPRO_DIR)/kanji-rom.bin
+	@echo "kanji-rom-repro: PASS (independent build byte-identical)"
+	sha256sum $(KANJI_ROM) $(KANJI_REPRO_DIR)/current/kanji-rom.bin
 
 -include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d $(BUILD)/test_mei_reply.d $(BUILD)/test_loader.d
 

@@ -306,7 +306,7 @@ reproduced here.
 | Opera (r13, modified) x genuine BIOS x Shinonome ROM | NOT_ATTEMPTED this round | BLOCKED (same observable absent) |
 | Opera (r13, modified) x oss-BIOS x genuine Kanji ROM | NOT_ATTEMPTED this round | BLOCKED (same observable absent) |
 | Opera (r13, modified) x oss-BIOS x Shinonome ROM | PROVEN (prior R3) | BLOCKED (item 5) |
-| Opera (opera-base, near-upstream) x oss-BIOS x Shinonome ROM | PROVEN (prior R5b) | BLOCKED (item 5) |
+| Opera (opera-base, near-upstream) x built-in Opera Boot ROM1 x Shinonome ROM | PROVEN load (prior R5b; ROM1 is the built-in Boot ROM, **not** oss-BIOS — corrected Round 11) | BLOCKED (item 5) |
 | 5DO 1.27.0 (unmodified) x oss-BIOS x genuine Kanji ROM | PROVEN mapped+consumed (trace divergence, item 4) | BLOCKED (no text difference; disc-resident) |
 | 5DO 1.27.0 (unmodified) x oss-BIOS x Shinonome ROM | CLI-accepted; guest effect BLOCKED (item 4) | BLOCKED |
 | 5DO x ROM2 absent (negative control) | n/a | identical frames to Shinonome case (item 4) |
@@ -329,6 +329,69 @@ flat binary and passes `tools/check_isa.py` (no ARMv4-only
 instructions). Booting it remains BLOCKED at the 3DO disc-image /
 Portfolio executable step (no SDK or disc builder available; see
 that directory's README). No emulator result is claimed for it.
+
+## Round 11 addendum (CR10-05/06): evidence binding, state separation, 5DO root cause
+
+### Per-run evidence binding (CR10-05)
+
+Each prior run is bound to its exact configuration; evidence from one
+configuration is never reused for another. Disc media ID is anonymised
+as DISC-A (the same read-only retail disc in all runs below);
+full paths/commands live only in the local evidence logs.
+
+| Run | Emulator (build) | Modified? | ROM1 | ROM2 | Frames | Exit | Observed |
+|---|---|---|---|---|---|---|---|
+| R1 | Opera r13 core+harness | yes | oss-BIOS | generated via harness `--font` | 0 (rejected at staging) | 1 | harness CRC staging gate rejects generated ROM |
+| R2 | Opera r13 | yes | oss-BIOS | absent | 10,000 | 0 | boots; baseline |
+| R3 | Opera r13 | yes | oss-BIOS | generated (system-dir placement + core option) | 10,000 | 0 | core logs FONT ROM load; boot to intro |
+| R4 | Opera r13 | yes | oss-BIOS | genuine | 10,000 | 0 | loads via harness staging |
+| R5b | Opera-base (near-upstream) | ROM2 path unmodified | **built-in Opera Boot ROM1** | generated (system-dir) | 3,000 | 0 | FONT ROM load proven on near-upstream core; oss-BIOS ROM1 combo NOT run here (harness table limitation) |
+| F1 | 5DO 1.27.0 (unmodified) | no | oss-BIOS | generated (`--bios2`) | 10,000 | 0 | CLI accepts; frames identical to F2 |
+| F2 | 5DO 1.27.0 | no | oss-BIOS | absent | 10,000 | 0 | negative control |
+| F3 | 5DO 1.27.0 | no | oss-BIOS | genuine (`--bios2`) | 10,000 | 0 | frames/trace diverge from F1/F2 (genuine consumed) |
+| F5 | 5DO 1.27.0 | no | oss-BIOS | generated renamed to genuine filename | 10,000 | 0 | still "unrecognized" — filename is not the gate |
+| R11-V1 | 5DO 1.27.0 | no | oss-BIOS | generated + synthesized minimal management header (local experiment, not a product artifact) | 10,000 | 0 | frame@10000 hash equals F3 (genuine), differs from F1/F2 |
+
+### State separation (CR10-06)
+
+States below are tracked independently; no state implies the next.
+
+| Combination | FILE_ACCEPTED | METADATA_RECOGNIZED | GUEST_MAPPED | GUEST_READ_VERIFIED | GLYPH_DECODED | GLYPH_RENDERED | GAMEPLAY_VERIFIED |
+|---|---|---|---|---|---|---|---|
+| Opera x oss-BIOS x Shinonome | yes | n/a (core filename whitelist) | yes (load log) | indirect (boot) | no | no | no |
+| Opera-base x Boot ROM1 x Shinonome | yes | n/a | yes | indirect | no | no | no |
+| 5DO x oss-BIOS x Shinonome (official) | yes (CLI) | **no** ("unrecognized 1MB BIOS") | no evidence | no | no | no | no |
+| 5DO x oss-BIOS x Shinonome+mgmt-header (experimental) | yes | **yes** (Secondary, "volume-header signature") | yes (guest divergence matches genuine) | indirect (frame equivalence on tested title) | no | no | no |
+| 5DO x oss-BIOS x genuine | yes | yes | yes | indirect | no | no (text disc-resident) | no |
+
+### 5DO root cause (Round 11, CR10-06)
+
+Structural comparison of the 132-byte prefix before the JFNT chunk
+(offsets/field sizes only; no genuine data reproduced): the genuine
+images carry a sparse management/volume header — sync-pattern words
+at 0x00/0x04, an ASCII `rom2` tag at 0x28, and a few size/flag words —
+while the generated image has an all-zero prefix. Experiment
+(R11-V1, local only): adding just the two sync words and the `rom2`
+tag (all other prefix bytes zero, JFNT/glyph bytes unchanged) makes
+5DO classify the image as a secondary Kanji ROM ("volume-header
+signature") and makes guest frame@10000 identical to the genuine-ROM
+run (truncated capture SHA-256 `a6b3ec2128939714…`, vs `03eda8cf…` for
+the headerless generated ROM; frame@3000 identical in all runs).
+Conclusion: **the missing management-header signature was the
+recognition gate**; 5DO and/or the guest platform probe maps ROM2
+only for signature-carrying images. Exact remaining prefix-field
+semantics (size/flag words beyond the signature) were not needed for
+recognition in this experiment and remain undetermined.
+
+Adoption note: the builder gained an experimental, default-off
+`--management-header` flag writing exactly that minimal signature
+(sync words + `rom2`, own values only). Enabling it for the official
+image changes pre-JFNT bytes and thus the ROM SHA-256, so it requires
+the hash-change record and Owner adjudication (CR09-01); it is not
+enabled in the official Makefile path. This is format interop
+(same status as the JFNT magic), not a claim of genuine identity:
+the image remains recognisably "unrecognized" as a specific retail
+image in 5DO metadata, and no genuine hash/name/data is copied.
 
 ## What would unblock the remaining items
 

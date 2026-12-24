@@ -74,6 +74,14 @@ also `--strict`) to the builder so the generated ROM carries the
 Shinonome provenance string instead of the Unifont one; bare
 `--source shinonome` without a verified manifest is rejected (CR-01).
 
+Generation is transactional (CR10-01): artifacts are built and
+verified in a unique staging directory and only then published as an
+immutable `build/kanji-font/generations/<rom-sha256>/` generation;
+the `build/kanji-font/current` symlink (pointing at `generations/<rom-sha256>/`) is atomically switched to the
+new generation (that swing is the commit point). A failed run leaves
+the previously published generation untouched. Parallel runs use
+unique staging names and converge on content-addressed generations.
+
 ## Reproducible build procedure
 
 Font originals and the generated ROM are **not** committed to or
@@ -86,7 +94,7 @@ the BIOS build never breaks when the font server is unreachable.
 ```sh
 make kanji-rom          # download + verify + extract + convert + build
 make verify-kanji-rom   # independent verifier, strict Shinonome mode
-make kanji-rom-repro    # second build in build/kanji-font/repro2, cmp
+make kanji-rom-repro    # independent second build in repro2/, cmp
 ```
 
 What each target does:
@@ -110,7 +118,7 @@ What each target does:
    --strict-shinonome` with the three BDFs, the HEX and the ROM, and
    fails on any mismatch.
 4. `make kanji-rom-repro` re-runs the conversion and build into the
-   separate directory `build/kanji-font/repro2/` (reusing the extracted
+   separate root `build/kanji-font/repro2/` (own staging/generations; archive reused via SHINONOME_ARCHIVE_LOCAL)
    BDFs) and requires the HEX and ROM to be byte-identical to the first
    build (`cmp`).
 
