@@ -423,6 +423,48 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
     return glyphs
 
 
+def classify_prefix(prefix: bytes) -> str:
+    """Classify the first 0x84-byte prefix of the ROM (before JFNT chunk).
+
+    Returns one of:
+      - "ZERO": all zero bytes (official headerless image, no management header).
+      - "EXPERIMENTAL_MGMT": matches the experimental management-header signature
+        (sync words at 0x00..0x04, sync word at 0x04..0x08, 'rom2' tag at 0x28..0x2C,
+        everything else zero; CR11-09/10/14). This is the candidate experimental image.
+      - "SYNC_ONLY": only sync-word bytes present (0x00/0x04), missing 'rom2' tag;
+        insufficient for strict --strict-shinonome under official expectations.
+      - "GARBAGE": any non-zero byte outside the expected fields or unexpected content.
+    """
+    if len(prefix) < 0x28:
+        # No room for rom2 tag; treat as ZERO unless there are non-zero bytes in prefix
+        if any(b != 0 for b in prefix):
+            return "GARBAGE"
+        return "ZERO"
+
+    # All zero bytes -> official headerless image
+    if not any(prefix):
+        return "ZERO"
+
+    # Check sync words
+    has_sync_u32_0x00 = prefix[0x00:0x04] == (0x015A5A5A).to_bytes(4, "big")
+    has_sync_u32_0x04 = prefix[0x04:0x08] == (0x5A5A0100).to_bytes(4, "big")
+
+    # Check rom2 tag: all zero (sync-only) or exact "rom2"
+    tag = prefix[0x28:0x2C]
+    tag_ok = tag == b"rom2" or not any(tag)
+
+    # Everything between 0x08..0x28 and from 0x2C onward must be zero
+    middle_zero = not any(prefix[0x08:0x28])
+    tail_zero = not any(prefix[0x2C:])
+
+    if has_sync_u32_0x00 and has_sync_u32_0x04 and middle_zero and tail_zero:
+        if tag_ok:
+            if tag == b"rom2":
+                return "EXPERIMENTAL_MGMT"
+            return "SYNC_ONLY"
+    return "GARBAGE"
+
+
 def verify_jfnt_header(rom: bytes, failures: list[str], strict: bool) -> str:
     """Validate JFNT header fields + (strict) copyright string.
 
@@ -468,18 +510,17 @@ def verify_jfnt_header(rom: bytes, failures: list[str], strict: bool) -> str:
     # exactly the experimental management-header signature
     # (sync words + "rom2" tag, everything else zero; CR10-06).
     prefix = rom[:CHUNK_START]
-    if any(prefix):
-        sig_ok = (
-            prefix[0x00:0x04] == (0x015A5A5A).to_bytes(4, "big")
-            and prefix[0x04:0x08] == (0x5A5A0100).to_bytes(4, "big")
-            and prefix[0x28:0x2C] == b"rom2"
-            and not any(prefix[0x08:0x28])
-            and not any(prefix[0x2C:])
-        )
-        if not sig_ok:
-            failures.append(
-                "[jfnt] nonzero/garbage bytes before JFNT chunk (0x00..0x84)"
-            )
+    kind = classify_prefix(prefix)
+
+    if kind == "GARBAGE":
+        failures.append("[jfnt] garbage bytes before JFNT chunk (0x00..0x84)")
+    if strict and kind != "ZERO":
+        msg = f"[jfnt] strict mode rejects {kind} prefix (0x00..0x84); "
+        if kind == "EXPERIMENTAL_MGMT":
+            msg += " experimental management-header signature (sync words + 'rom2' tag) must NOT appear in the official image."
+        elif kind == "SYNC_ONLY":
+            msg += " sync-word-only prefix (0x00/0x04) is insufficient under --strict-shinonome; the official headerless image uses ZERO."
+        failures.append(msg)
     # Header padding between the last field (0x74) and offsetHbitmap.
     if any(rom[CHUNK_START + 0x74:CHUNK_START + HEADER_LENGTH]):
         failures.append("[jfnt] nonzero header padding bytes (0x74..0x84)")

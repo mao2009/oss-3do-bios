@@ -21,8 +21,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ARCHIVE = REPO_ROOT / "build" / "kanji-font" / "shinonome-0.9.11p1.tar.bz2"
 
 
-def run_make(kdir: Path, extra: list[str], timeout: int = 600):
+def run_make(kdir: Path, extra: list[str], timeout: int = 600,
+             env_extra: dict[str, str] | None = None):
     env = dict(os.environ)
+    if env_extra:
+        env.update(env_extra)
     return subprocess.run(
         ["make", "kanji-rom", f"KANJI_DIR={kdir}",
          f"SHINONOME_ARCHIVE_LOCAL={ARCHIVE}", *extra],
@@ -87,9 +90,6 @@ class TransactionalMake(unittest.TestCase):
             record.write_bytes(saved)
 
     def test_parallel_first_publish_race_converges(self) -> None:
-        # Fresh KANJI_DIR: both builders race the first publish of
-        # the same generation; the loser must not nest its temp dir
-        # inside the published generation (review R10-05 follow-up).
         fresh = Path(self._tmp.name) / "fresh-font"
         procs = [
             subprocess.Popen(
@@ -138,6 +138,55 @@ class TransactionalMake(unittest.TestCase):
         rom = (self.current / "kanji-rom.bin").read_bytes()
         self.assertEqual(len(rom), 1048576)
         self.assertEqual(self.staging_leftovers(), [])
+
+    def test_sync_failure_during_publish_preserves_generation(self) -> None:
+        # Shim `sync` to exit 1 during generation publish.
+        # make must fail, no current (first build), no temp leftovers,
+        # and a clean rerun must recover and publish.
+        shim_dir = Path(self._tmp.name) / "shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "sync"
+        shim.write_text("#!/bin/bash\nexit 1\n")
+        shim.chmod(0o755)
+
+        env = dict(os.environ)
+        env["PATH"] = str(shim_dir) + os.pathsep + env["PATH"]
+
+        fresh = Path(self._tmp.name) / "sync-font"
+        result = run_make(fresh, [], env_extra=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("kanji-rom", result.stderr + result.stdout)
+        # No current may exist for a first build
+        self.assertFalse((fresh / "current").exists())
+        # No leftover staging/temp dirs
+        self.assertEqual(self.staging_leftovers(), [])
+        gens = fresh / "generations"
+        stray = [p.name for p in gens.iterdir()] if gens.is_dir() else []
+        self.assertEqual(stray, [])
+        # Clean rerun must recover and publish the new generation
+        result2 = run_make(fresh, [])
+        self.assertEqual(result2.returncode, 0)
+        self.assertTrue((fresh / "current").is_symlink())
+        self.assertEqual(len((fresh / "current" / "kanji-rom.bin").read_bytes()), 1048576)
+
+    def test_corrupt_cached_archive_refused(self) -> None:
+        # Flip one byte of the cached archive inside the temp KANJI_DIR;
+        # the SHA-256 check must fail and no new generation is published.
+        cached = self.kdir / "shinonome-0.9.11p1.tar.bz2"
+        self.assertTrue(cached.is_file())
+        data = bytearray(cached.read_bytes())
+        data[100] ^= 0xFF  # Flip one byte inside the bzip2 stream
+        cached.write_bytes(bytes(data))
+
+        before = os.readlink(self.current)
+        result = run_make(self.kdir, [])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CHECKSUM mismatch", result.stderr)
+        self.assertEqual(os.readlink(self.current), before)
+        self.assertEqual(self.staging_leftovers(), [])
+        self.assertEqual(
+            [p.name for p in self.kdir.iterdir() if ".archive" in p.name], []
+        )
 
 
 if __name__ == "__main__":

@@ -443,6 +443,59 @@ class SyntheticRoundTripTest(unittest.TestCase):
         self.assertIn("header padding", result.stdout + result.stderr)
 
 
+
+    def test_strict_rejects_mgmt_prefix(self) -> None:
+        """Strict mode must reject experimental management-header prefix."""
+        def add_mgmt(data: bytearray) -> None:
+            data[0x00:0x04] = (0x015A5A5A).to_bytes(4, "big")
+            data[0x04:0x08] = (0x5A5A0100).to_bytes(4, "big")
+            data[0x28:0x2C] = b"rom2"
+        rom = self.mutated_rom("mgmt.bin", add_mgmt)
+        result = self.verify(rom_path=rom, strict=True)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("strict mode rejects", out)
+        self.assertIn("EXPERIMENTAL_MGMT", out)
+
+    def test_non_strict_accepts_mgmt_prefix(self) -> None:
+        """Non-strict mode accepts experimental management-header prefix."""
+        def add_mgmt(data: bytearray) -> None:
+            data[0x00:0x04] = (0x015A5A5A).to_bytes(4, "big")
+            data[0x04:0x08] = (0x5A5A0100).to_bytes(4, "big")
+            data[0x28:0x2C] = b"rom2"
+        rom = self.mutated_rom("mgmt.bin", add_mgmt)
+        result = self.verify(rom_path=rom)  # no strict
+        self.assertEqual(result.returncode, 0)
+
+    def test_non_strict_accepts_sync_only_prefix(self) -> None:
+        """Non-strict mode accepts sync-word-only prefix."""
+        def add_sync_only(data: bytearray) -> None:
+            data[0x00:0x04] = (0x015A5A5A).to_bytes(4, "big")
+            data[0x04:0x08] = (0x5A5A0100).to_bytes(4, "big")
+        rom = self.mutated_rom("sync-only.bin", add_sync_only)
+        result = self.verify(rom_path=rom)
+        self.assertEqual(result.returncode, 0)
+
+    def test_rejects_sync_word_corrupted_prefix(self) -> None:
+        """Non-strict mode rejects sync-word-corrupted prefix (garbage)."""
+        def corrupt(data: bytearray) -> None:
+            data[0x00] ^= 0xFF  # corrupt sync word 0x00
+        rom = self.mutated_rom("bad-sync.bin", corrupt)
+        result = self.verify(rom_path=rom)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("garbage", out)
+
+    def test_rejects_garbage_prefix(self) -> None:
+        """Non-strict mode rejects garbage prefix."""
+        def dirty(data: bytearray) -> None:
+            data[0x10] = 0xFF  # non-zero byte in prefix
+        rom = self.mutated_rom("garbage.bin", dirty)
+        result = self.verify(rom_path=rom)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("garbage", out)
+
 class HeaderUnitTest(unittest.TestCase):
     """Direct verify_jfnt_header tests on a Shinonome-stamped ROM (F2)."""
 

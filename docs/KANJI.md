@@ -175,24 +175,28 @@ format signature constants below):
 
 | Offset | Field | Class | Basis |
 |---|---|---|---|
-| `0x00` (u32) | sync word `0x015A5A5A` | VERIFIED (presence) | 5DO volume-header signature behaviour; Round-11 experiment |
-| `0x04` (u32) | sync word `0x5A5A0100` | VERIFIED (presence) | same experiment |
-| `0x28` (4 bytes) | ASCII tag `rom2` | VERIFIED (presence) | same experiment |
+| `0x00` (u32) | sync word `0x015A5A5A` | VERIFIED (necessary for 5DO) | 5DO volume-header signature behaviour; Round-11 experiment; ablation: zeroing -> Primary |
+| `0x04` (u32) | sync word `0x5A5A0100` | VERIFIED (necessary for 5DO) | same experiment; ablation: zeroing -> Primary |
+| `0x28` (4 bytes) | ASCII tag `rom2` | UNKNOWN (NOT-NECESSARY-5DO; guest-probe necessity UNKNOWN) | same experiment |
 | other prefix bytes | zero (our implementation) | INFERRED | reference images carry additional size/flag words here; semantics UNKNOWN beyond that |
 | `0x84` | JFNT chunk start (unchanged) | VERIFIED | our JFNT layout; no overlap by construction (prefix < 0x84) |
+
+Candidate experimental management-header signature sha256 **3309a5ae…** (different from official 19b20e8a…);
+official Makefile path does not enable it — Owner approval pending.
 
 Without the signature, 5DO 1.27.0 classifies the image as an
 unrecognized primary BIOS and does not map it guest-visibly
 (Round-11 experiment); with only the signature words + tag added,
 it is classified Secondary and guest behaviour matches the
 genuine-ROM run on the tested title (frame hashes in
-`docs/KANJI_RUNTIME_COMPAT.md`). The signature constants are format
-identifiers (like the `JFNT` magic), implemented independently
-here; no genuine header payload, names, hashes, or glyph data are
-reproduced. Enabling this for the official image changes bytes
-`0x00..0x84` and thus the ROM SHA-256, so it requires the
-hash-change record and Owner adjudication; the official Makefile
-path does not enable it.
+`docs/KANJI_RUNTIME_COMPAT.md`). Sync-word-only prefix (0x00/0x04,
+no `rom2` tag) is sufficient for 5DO recognition (tested
+classification); guest rendering still NOT_PROVEN. rom2 tag is NOT
+necessary for 5DO (ablation: zeroing `rom2` -> still Secondary).
+Official adoption still Owner-pending; enabling the signature for
+the official image changes bytes `0x00..0x84` and thus the ROM
+SHA-256, so it requires the hash-change record and Owner
+adjudication; the official Makefile path does not enable it.
 
 ## Known limitations
 
