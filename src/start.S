@@ -46,9 +46,12 @@ rom_launcher:
     str     r0, [r1]
 
     @ Warm resume.  A CLIO DIPIR reset asserts the ARM reset input while the
-    @ interrupted context (registers, stack, SPSR_svc) stays in the CPU and
-    @ DRAM is retained.  xbus_dipir_reset() publishes its continuation at
-    @ 0x40; resume it instead of repeating the cold boot.
+    @ interrupted context (registers, stack) stays in the CPU and DRAM is
+    @ retained.  SPSR_svc is NOT defined by a reset and is therefore not
+    @ restored here (HARDWARE_UNVERIFIED: actual SPSR behaviour on reset is
+    @ not confirmed on hardware; the code assumes it is undefined).  xbus_dipir_reset()
+    @ publishes its continuation at 0x40; resume it instead of repeating the
+    @ cold boot.
     ldr     r0, =0x34
     ldr     r1, [r0]
     ldr     r2, =0xB00710AD
