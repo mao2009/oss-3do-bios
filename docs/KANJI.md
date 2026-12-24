@@ -68,9 +68,11 @@ loses six specific glyphs, so cp932 labelling is required for complete
 coverage. The converter emits 7,037 HEX lines — the 7,035 stored glyphs
 plus 2 glyphs (`ku84 ten5`–`ten6`) that fall outside the ROM layout and
 are ignored by the builder. The builder's reported "missing" count of 1
-is the reserved `A0` slot, not a lost glyph. Pass `--source shinonome`
-to the builder so the generated ROM carries the Shinonome provenance
-string instead of the Unifont one.
+is the reserved `A0` slot, not a lost glyph. Pass
+`--source shinonome --manifest <manifest.json>` (official builds:
+also `--strict`) to the builder so the generated ROM carries the
+Shinonome provenance string instead of the Unifont one; bare
+`--source shinonome` without a verified manifest is rejected (CR-01).
 
 ## Reproducible build procedure
 
@@ -153,10 +155,13 @@ table above, and repeat the convert/build into a second directory and
 
 ## Known limitations
 
-- Japanese display in real games is unverified (no test media available;
-  tracked as backlog).
-- The Opera ROM2 CRC whitelist constraint is unresolved (backlog). No
-  CRC spoofing or modification is performed.
+- Japanese glyph rendering via ROM2 in real games is **BLOCKED**:
+  the tested disc's text is disc-resident, so no emulator run so far
+  exercises ROM2 glyph rendering (see `docs/KANJI_RUNTIME_COMPAT.md`
+  item 5). Real-hardware verification is NOT_ATTEMPTED.
+- Opera has **no CRC/MD5/SHA gate** for ROM2 in the core (filename
+  whitelist in the system directory only; see CR-08 report item 3).
+  No CRC spoofing or modification is performed.
 - JFNT is an experimental compatibility layout, not a verified clone of
   the retail format.
 - The JFNT revision field semantics are unconfirmed.

@@ -150,6 +150,7 @@ class SyntheticRoundTripTest(unittest.TestCase):
         cls.bdf_katakana.write_text(bdf_text(katakana))
 
         cls.hex_path = cls.tmp / "synthetic.hex"
+        cls.manifest_path = cls.tmp / "synthetic.manifest.json"
         conv = run_cmd(
             [
                 sys.executable,
@@ -158,6 +159,7 @@ class SyntheticRoundTripTest(unittest.TestCase):
                 "--half-ascii", str(cls.bdf_ascii),
                 "--half-katakana", str(cls.bdf_katakana),
                 "--out", str(cls.hex_path),
+                "--manifest", str(cls.manifest_path),
             ]
         )
         if conv.returncode != 0:
@@ -172,6 +174,7 @@ class SyntheticRoundTripTest(unittest.TestCase):
                 "--manifest-path", str(BUILDER_MANIFEST),
                 "--",
                 "--source", "shinonome",
+                "--manifest", str(cls.manifest_path),
                 str(cls.hex_path), str(cls.rom_path),
             ]
         )
@@ -352,6 +355,7 @@ class RealFontRoundTripTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="kanji-real-") as tmp:
             tmp_path = Path(tmp)
             hex_path = tmp_path / "shinonome.hex"
+            manifest_path = tmp_path / "shinonome.manifest.json"
             conv = run_cmd(
                 [
                     sys.executable, str(CONVERTER),
@@ -359,6 +363,7 @@ class RealFontRoundTripTest(unittest.TestCase):
                     "--half-ascii", str(half_ascii),
                     "--half-katakana", str(half_katakana),
                     "--out", str(hex_path),
+                    "--manifest", str(manifest_path),
                 ]
             )
             self.assertEqual(
@@ -373,6 +378,7 @@ class RealFontRoundTripTest(unittest.TestCase):
                     "cargo", "run", "--quiet", "--release",
                     "--manifest-path", str(BUILDER_MANIFEST),
                     "--", "--source", "shinonome",
+                    "--manifest", str(manifest_path),
                     str(hex_path), str(rom_path),
                 ]
             )

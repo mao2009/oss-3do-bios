@@ -29,8 +29,9 @@ stores 7035.
 Validation is strict and loud: a converted glyph must have BBX width/height
 exactly 16x16 (full) or 8x16 (half), DWIDTH exactly (16, 0) / (8, 0),
 exactly 16 bitmap rows, and rows of exactly 4 (full) or 2 (half) hex
-characters.  BBX x/y offsets are not checked and no crop/pad/offset
-normalisation is performed.  Violations abort with a non-zero exit naming
+characters.  When the BDF declares FONTBOUNDINGBOX, BBX must equal it
+exactly (size and x/y offsets; the Shinonome contract is (16,16,0,-2)
+full / (8,16,0,-2) half); no crop/pad/offset normalisation is performed.  Violations abort with a non-zero exit naming
 the glyph.  A duplicate Unicode codepoint across all outputs is likewise
 a hard error.  Glyphs whose Shift_JIS pair does not decode under cp932 to
 exactly one character are collected as unconvertible: they are reported in

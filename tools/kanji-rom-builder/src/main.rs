@@ -338,10 +338,10 @@ fn verify_manifest_with_pin(
 /// `--source`/`--manifest` value, duplicated flag) returns `Err(2)`.
 /// Flags may appear before, between, or after the two positionals,
 /// in `--source <name>` / `--source=<name>` (and `--manifest`)
-/// form. `--manifest` requires `--source shinonome`; `--strict`
-/// additionally requires `--manifest` (CR-01: the Shinonome source
-/// may no longer be bare self-declaration when a manifest is asked
-/// for, and strict mode pins the manifest to the known HEX hash).
+/// form. `--manifest` requires `--source shinonome`, and
+/// `--source shinonome` requires `--manifest` (CR-01: no bare
+/// self-declaration); `--strict` additionally requires both and
+/// pins the manifest to the known HEX hash.
 fn parse_args(args: &[String]) -> Result<(String, String, Source, Option<String>, bool), i32> {
     let mut positionals: Vec<String> = Vec::new();
     let mut requested: Option<&str> = None;
@@ -387,6 +387,11 @@ fn parse_args(args: &[String]) -> Result<(String, String, Source, Option<String>
     }
     let source = select_source(requested).ok_or(2)?;
     if manifest.is_some() && source != Source::Shinonome {
+        return Err(2);
+    }
+    // CR-01 reciprocal: Shinonome provenance always requires a
+    // manifest (bare `--source shinonome` is self-declaration).
+    if source == Source::Shinonome && manifest.is_none() {
         return Err(2);
     }
     if strict && (source != Source::Shinonome || manifest.is_none()) {
@@ -1068,14 +1073,57 @@ mod tests {
                 false
             ))
         );
-        // --source <name> before, between, and after the positionals.
+        // --source <name> before, between, and after the positionals
+        // (always paired with --manifest: CR-01 reciprocal rule).
         for args in [
-            argv(&["prog", "--source", "shinonome", "in.hex", "out.bin"]),
-            argv(&["prog", "in.hex", "--source", "shinonome", "out.bin"]),
-            argv(&["prog", "in.hex", "out.bin", "--source", "shinonome"]),
-            argv(&["prog", "--source=shinonome", "in.hex", "out.bin"]),
-            argv(&["prog", "in.hex", "--source=shinonome", "out.bin"]),
-            argv(&["prog", "in.hex", "out.bin", "--source=shinonome"]),
+            argv(&[
+                "prog",
+                "--source",
+                "shinonome",
+                "--manifest",
+                "m.json",
+                "in.hex",
+                "out.bin",
+            ]),
+            argv(&[
+                "prog",
+                "in.hex",
+                "--source",
+                "shinonome",
+                "out.bin",
+                "--manifest",
+                "m.json",
+            ]),
+            argv(&[
+                "prog",
+                "in.hex",
+                "out.bin",
+                "--source",
+                "shinonome",
+                "--manifest",
+                "m.json",
+            ]),
+            argv(&[
+                "prog",
+                "--source=shinonome",
+                "--manifest=m.json",
+                "in.hex",
+                "out.bin",
+            ]),
+            argv(&[
+                "prog",
+                "in.hex",
+                "--source=shinonome",
+                "out.bin",
+                "--manifest=m.json",
+            ]),
+            argv(&[
+                "prog",
+                "in.hex",
+                "out.bin",
+                "--source=shinonome",
+                "--manifest=m.json",
+            ]),
         ] {
             assert_eq!(
                 parse_args(&args),
@@ -1083,12 +1131,27 @@ mod tests {
                     "in.hex".to_string(),
                     "out.bin".to_string(),
                     Source::Shinonome,
-                    None,
+                    Some("m.json".to_string()),
                     false
                 )),
                 "args: {args:?}"
             );
         }
+        // Bare --source shinonome (no manifest) is rejected, both forms.
+        assert_eq!(
+            parse_args(&argv(&[
+                "prog",
+                "--source",
+                "shinonome",
+                "in.hex",
+                "out.bin"
+            ])),
+            Err(2)
+        );
+        assert_eq!(
+            parse_args(&argv(&["prog", "in.hex", "out.bin", "--source=shinonome"])),
+            Err(2)
+        );
         // Explicit unifont, both forms.
         assert_eq!(
             parse_args(&argv(&["prog", "in.hex", "out.bin", "--source", "unifont"])),

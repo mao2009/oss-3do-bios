@@ -1,7 +1,8 @@
 # Kanji ROM (ROM2) runtime compatibility: Opera / 5DO investigation (CR-08)
 
 Status: investigation report for PR #6 (base `4359d01`, Shinonome Kanji ROM
-source). Evidence-based classification of what runs today in emulators.
+source; generated-ROM SHA-256 re-verified unchanged at the integrated
+HEAD and its successor, `19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2`). Evidence-based classification of what runs today in emulators.
 Nothing in this report is a hardware result: **real 3DO hardware was not
 used (`HARDWARE_UNVERIFIED`)**, and no result below should be read as
 verification on hardware.
