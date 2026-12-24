@@ -62,16 +62,17 @@ fn sjis_to_jis_index(high: u8, low: u8) -> Option<usize> {
     if sjis >= 0xE000 {
         sjis -= 0x4000;
     }
-    let row = ((sjis >> 8) as i32 - 0x81) * 2 + if (sjis & 0xFF) >= 0x9F { 1 } else { 0 };
-    let mut col = (sjis & 0xFF) as i32;
-    if col >= 0x9F {
-        col -= 0x40;
-    } else if col >= 0x7F {
-        col -= 0x41;
+    let mut row = ((sjis >> 8) as i32 - 0x81) * 2;
+    let low = (sjis & 0xFF) as i32;
+    let col = if low >= 0x9F {
+        row += 1;
+        low - 0x9F
+    } else if low >= 0x80 {
+        low - 0x80 + 63
     } else {
-        col -= 0x3F;
-    }
-    col -= 0x21;
+        low - 0x40
+    };
+
     if !(0..=93).contains(&row) || !(0..=93).contains(&col) {
         return None;
     }
@@ -183,4 +184,19 @@ fn main() {
     println!("missing glyphs: {}", missing);
     println!("sha256: {}", sha.trim());
     let _ = SLOT_COUNT;
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn jis_index_basic() {
+        // Shift-JIS full-width space 0x8140 -> JIS 1-1 => index 0
+        assert_eq!(sjis_to_jis_index(0x81, 0x40), Some(0));
+    }
+    #[test]
+    fn rom_size() {
+        assert_eq!(ROM_SIZE % GLYPH_BYTES, 0);
+    }
 }
