@@ -19,9 +19,16 @@
  * same bits shifted by 16, so a CURRENT in either half blocks FIFO access. */
 #define DIPIR_CURRENT_BOTH  (DIPIR_CURRENT | (DIPIR_CURRENT << 16))
 
-/* One 16-bit latch field. */
+/* One 16-bit latch field.
+ *
+ * A field is empty when both `current` and `before_reset` are 0; in that
+ * case `device` may still carry the raw low 8 bits of the latch (e.g. an
+ * input of 0x0005 decodes to device=5 with neither flag set).  Callers must
+ * gate on `current`/`before_reset` (or on current_count/before_reset_count),
+ * never on `device` alone.  This matches the hardware, which keeps the device
+ * id in the latch even when no CURRENT/BEFORE_RESET record is active. */
 struct dipir_field {
-    uint8_t device;       /* device id, 0 when the field is empty */
+    uint8_t device;       /* device id (raw low 8 bits; meaningful only with a flag) */
     uint8_t current;      /* CURRENT record: media access pending */
     uint8_t before_reset; /* BEFORE_RESET record: access seen before a reset */
 };

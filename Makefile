@@ -72,7 +72,7 @@ $(TEST_BIN5): tests/host/test_dipir.c src/dipir.c src/dipir.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_dipir.c src/dipir.c -o $@
 
-test: test-host test-rom test-privacy test-biosdevkit-gate test-biosdevkit
+test: test-host test-rom test-privacy test-biosdevkit-gate test-biosdevkit test-warm-resume-mutation
 test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -102,7 +102,10 @@ test-sanitize: | $(BUILD)
 test-warm-resume:
 	python3 tools/test_warm_resume_source.py
 
-test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus $(TEST_BIN5) test-warm-resume
+test-warm-resume-mutation:
+	python3 tools/mutate_warm_resume.py
+
+test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus $(TEST_BIN5) test-warm-resume test-warm-resume-mutation
 	./$(TEST_BIN)
 	./$(TEST_BIN2)
 	./$(TEST_BIN3)

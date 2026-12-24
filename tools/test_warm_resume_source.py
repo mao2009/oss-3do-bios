@@ -140,6 +140,9 @@ def main():
                      ["ldr r1, =0x03000000", "cmp r0, r1", "blo .Lcold_boot"])
     require_sequence("resume: ROM upper bound", resume,
                      ["ldr r1, =0x0301F000", "cmp r0, r1", "bhs .Lcold_boot"])
+    require_count("resume: reset gating present", resume, "cmp r3, #0", 1)
+    require_count("resume: reset gating branch", resume, "beq 2f", 1)
+    require_count("resume: pop return", resume, "pop {r0}", 1)
     require_sequence("resume: clear one-shot", resume,
                      ["ldr r1, =0x44", "mov r2, #0", "str r2, [r1]",
                       "str r2, [r1, #4]", "mov pc, r0"])
