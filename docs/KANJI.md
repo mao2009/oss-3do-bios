@@ -184,40 +184,57 @@ format signature constants below):
 Candidate experimental management-header signature sha256 **3309a5ae…** (different from official 19b20e8a…);
 official Makefile path does not enable it — Owner approval pending.
 
-Without the signature, 5DO 1.27.0 classifies the image as an
-unrecognized primary BIOS and does not map it guest-visibly
-(Round-11 experiment); with only the signature words + tag added,
-it is classified Secondary and guest behaviour matches the
-genuine-ROM run on the tested title (frame hashes in
-`docs/KANJI_RUNTIME_COMPAT.md`). Sync-word-only prefix (0x00/0x04,
-no `rom2` tag) is sufficient for 5DO recognition (tested
-classification); guest rendering via a retail title still NOT_PROVEN, but direct-read rendering from ROM2 is proven by the Round-13 Homebrew probe on Opera (`docs/KANJI_RUNTIME_ROUND13.md`). rom2 tag is NOT
-necessary for 5DO (ablation: zeroing `rom2` -> still Secondary).
-Official adoption still Owner-pending; enabling the signature for
-the official image changes bytes `0x00..0x84` and thus the ROM
-SHA-256, so it requires the hash-change record and Owner
-adjudication; the official Makefile path does not enable it.
+Without the signature, 5DO 1.27.0 `bios info` classifies the image
+as an unrecognized primary BIOS (volume-header classification only;
+Round-11 experiment), and on the tested retail disc its guest frame
+behaviour differs from the anonymous stock/reference control run
+(fade-phase timing, no text change). With only the signature words +
+tag added, 5DO classifies it Secondary and guest frame behaviour
+matches that control run (`docs/KANJI_RUNTIME_COMPAT.md`). This
+classification gate is **not** a guest-mapping or rendering barrier:
+the Round-14 v5 homebrew probe on unmodified 5DO 1.27.0 proves that
+the official headerless ROM2 maps guest-visibly and renders via
+direct reads (`docs/KANJI_RUNTIME_ROUND13.md`). Sync-word-only
+prefix (0x00/0x04, no `rom2` tag) is sufficient for the 5DO
+classification; `rom2` tag is NOT necessary for 5DO (ablation:
+zeroing `rom2` -> still Secondary). Retail-title rendering via the
+standard Portfolio font API remains NOT_PROVEN. Official adoption
+of the header candidate is still Owner-pending; enabling the
+signature for the official image changes bytes `0x00..0x84` and
+thus the ROM SHA-256, so it requires the hash-change record and
+Owner adjudication; the official Makefile path does not enable it
+and the official ROM hash is unchanged.
 
 ## Known limitations
 
-- Japanese glyph rendering via ROM2 in real games is **BLOCKED**:
-  the tested disc's text is disc-resident, so no emulator run so far
-  exercises ROM2 glyph rendering (see `docs/KANJI_RUNTIME_COMPAT.md`
-  item 5). Real-hardware verification is NOT_ATTEMPTED.
+- Japanese glyph rendering via ROM2 in real games (standard
+  Portfolio font API) is **BLOCKED**: the tested disc's text is
+  disc-resident, so no retail-title run exercises ROM2 glyph
+  rendering (see `docs/KANJI_RUNTIME_COMPAT.md` item 5). Direct
+  homebrew probe rendering on emulators is proven separately;
+  real-hardware verification is NOT_ATTEMPTED.
 - Opera has **no CRC/MD5/SHA gate** for ROM2 in the core (filename
   whitelist in the system directory only; see CR-08 report item 3).
   No CRC spoofing or modification is performed.
-- 5DO 1.27.0 (unmodified) accepts the generated ROM2 at the CLI but
-  classifies the headerless official image "unrecognized"; the gate
-  was identified in Round 11 as the missing management-header
-  signature (see `docs/KANJI_RUNTIME_COMPAT.md`). The experimental
-  `--management-header` builder flag restores recognition, but is
-  default-off pending Owner adjudication (it changes the ROM hash).
-- The GCC homebrew probe (`tools/homebrew-kanji/`) boots on Opera
-  via `make_disc.py` and proves direct ROM2 glyph reads/rendering
-  (Round 13, see `docs/KANJI_RUNTIME_ROUND13.md`); 5DO homebrew
-  boot is BLOCKED by 5DO's RSA patch-site requirement on the BIOS
-  image for unsigned discs.
+- 5DO 1.27.0 (unmodified) accepts the official headerless ROM2 at
+  the CLI but `bios info` classifies it "unrecognized"; Round 11
+  identified the missing management-header signature as that
+  volume-header classification gate (see
+  `docs/KANJI_RUNTIME_COMPAT.md`). The experimental
+  `--management-header` builder flag restores Secondary
+  classification, but is default-off with no formal adoption
+  pending Owner adjudication (it would change the ROM hash); the
+  official ROM hash is unchanged.
+- The GCC homebrew probe (`tools/homebrew-kanji/`) boots via
+  `make_disc.py` and proves direct ROM2 glyph reads/rendering on
+  both modified Opera r13 (Round 13) and unmodified 5DO 1.27.0
+  (Round 14 v5), using the official headerless ROM2
+  (`docs/KANJI_RUNTIME_ROUND13.md`). That is the probe's direct
+  read/blit, not the standard Portfolio font API; retail-title /
+  font-API rendering remains NOT_PROVEN. On 5DO, only the opt-in
+  `--allow-unsigned-discs` flag triggers an RSA patch-site error
+  (patch site count 0 on oss-BIOS); ordinary unsigned-disc boot
+  without that flag succeeds, so no BIOS change is appropriate.
 - JFNT is an experimental compatibility layout, not a verified clone of
   the retail format.
 - The JFNT revision field semantics are unconfirmed.
