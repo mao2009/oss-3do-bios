@@ -72,7 +72,7 @@ $(TEST_BIN5): tests/host/test_dipir.c src/dipir.c src/dipir.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_dipir.c src/dipir.c -o $@
 
-test: test-host test-rom test-privacy test-biosdevkit-gate test-biosdevkit test-warm-resume-mutation
+test: test-host test-rom test-privacy test-homebrew-disc test-biosdevkit-gate test-biosdevkit test-warm-resume-mutation
 test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
@@ -119,6 +119,9 @@ test-rom: $(TARGET).bin
 
 test-privacy:
 	python3 tools/privacy_check.py
+
+test-homebrew-disc:
+	python3 -m unittest tools/homebrew-kanji/test_make_disc.py -v
 
 # BiosDevKit quality gate.  test-biosdevkit is REQUIRED: an absent tool is a
 # failure (CI, release and normal `make test`).  A developer without the tool
@@ -385,4 +388,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-biosdevkit test-biosdevkit-gate test-biosdevkit-strict test-sanitize kanji-font kanji-rom verify-kanji-rom kanji-rom-repro
+.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-homebrew-disc test-biosdevkit test-biosdevkit-gate test-biosdevkit-strict test-sanitize kanji-font kanji-rom verify-kanji-rom kanji-rom-repro

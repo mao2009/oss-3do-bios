@@ -1,20 +1,26 @@
 # GCC-based 3DO homebrew Kanji ROM probe (CR09-13, CR12-06)
 
-Status: **BOOTED and causal ROM2-rendering proof obtained on Opera**
-(Round 13, see "Boot evidence" below). No SDK was used; the disc
-format is the one this repo's own oss-BIOS loader implements
+Status: **BOOTED and causal ROM2-rendering proof obtained on modified
+Opera r13 (Round 13) and unmodified 5DO 1.27.0 (Round 14 v5)**; see
+"Boot evidence" below. No SDK was used; the disc format is the one
+this repo's own oss-BIOS loader implements
 (`src/disc.c`, `src/disc_parse.c`, `src/loader.c`, `src/main.c`),
-which is also the format retail discs carry. 5DO boot of this
-unsigned homebrew disc remains blocked at 5DO's RSA patch-site
-requirement for the `--bios` image (precise error below); Opera
-boot is proven.
+which is also the format retail discs carry. The only 5DO blocker is
+the `--allow-unsigned-discs` flag's RSA patch-site requirement on the
+BIOS image; ordinary unsigned-disc boot without that flag succeeds,
+so no BIOS change is appropriate.
 
 ## What this is
 
-- `kanji_probe.c` — freestanding probe (v4): tries CLIO ADBIO
+- `kanji_probe.c` — freestanding probe (v5): tries CLIO ADBIO
   bank-select variants (`src/hw.h`: OTHERROM=0x40, ROM2SEL=0x04),
-  scans ROM bases for `JFNT` at +0x84, reads JFNT header fields
-  and glyph slots *while the winning bank select is still active*,
+  scans ROM bases for `JFNT` at +0x84, validates JFNT `chunk_size`
+  and `offsetHbitmap`/`offsetZbitmap` against the chunk and 1 MiB
+  ROM2 window before any glyph read (no 32-bit pointer wrap), reads
+  JFNT header fields and glyph slots *while the winning bank select
+  is still active*, records results in a zero-initialized 32-word
+  signature page with ADBIO (`[8]` entry, `[13]` winning variant)
+  and JFNT (`[9..12]`, `[7]` bounds status) outputs kept distinct,
   blits the first non-blank full-width glyph into the BIOS splash
   framebuffer (`src/display.c`: fb = dram_size+0xC0000, LRFORM
   paired-line words; palette indices 1–4), draws a marker whose
@@ -33,7 +39,12 @@ boot is proven.
   area, `EF 00 00 11` at +0x10, ro/rw/zi sizes, version at +0x94,
   printable name at +0xC0 — all per `loader_validate_kernel`).
   `--cue2352` also writes a MODE1/2352 `.bin`+`.cue` pair
-  (229×2352 B) which emulator disc readers accept.
+  (229×2352 B) which emulator disc readers accept. The sector
+  wrapper follows ECMA-130: 12-byte sync `00 FF*10 00` and 4-byte
+  BCD A-MIN/A-SEC/A-FRAC header with mode byte `01`.
+  **Scope limit (CR13-02):** the 288-byte EDC/intermediate/ECC tail
+  is zero (not computed), so this container is for emulator
+  validation only, not a spec-compliant/burnable CD image.
 
 Measured (dev host, Round 13):
 
@@ -46,13 +57,14 @@ wrote /tmp/hbimg.bin: 229 sectors (468992 B), probe=1016B
 wrote /tmp/hbimg.bin.cue (+2352 BIN)
 ```
 
-## Boot evidence (Opera r13 harness/core, oss-BIOS ROM1)
+## Boot evidence (modified Opera r13 and unmodified 5DO 1.27.0, oss-BIOS ROM1)
 
-Run shape (local evidence under `/tmp/opencode/kanji-runtime/round13/`):
+Opera run shape (local evidence under `/tmp/opencode/kanji-runtime/round13/`):
 harness with `--title hbimg.bin.cue --bios build/oss-3do-bios.bin
---option opera_font=panafz1j-kanji.bin` (ROM2 pre-placed in the
-harness system directory under the whitelisted name, the same
-mechanism RetroArch uses), `OPERA_KPRINT=1`. BIOS KPRINT log shows
+--option opera_font=<whitelisted system-directory font name>` (ROM2
+pre-placed in the harness system directory under a whitelisted name,
+the same mechanism RetroArch uses; retail filename withheld here),
+`OPERA_KPRINT=1`. BIOS KPRINT log shows
 label/RomTag/component loads, `kernel: header valid`, `handoff`,
 then the probe's own report, e.g. for our ROM2:
 
@@ -77,18 +89,45 @@ Screenshot causal control (320×240 PNGs, pixel-compared):
 So: guest ROM2 access → JFNT recognised → glyph slot read →
 glyph rendered to the framebuffer → visible on screen → glyph
 mutation changes exactly the corresponding pixel. This is
-KANJI_ROM_RENDERING_VERIFIED **on Opera (modified r13 build) via
-Homebrew**; it is direct-read rendering by the probe, not the
-Portfolio font API, and it is not a hardware result.
+KANJI_ROM_RENDERING_VERIFIED **via Homebrew direct reads on modified
+Opera r13 and unmodified 5DO 1.27.0**. It is the probe's own direct
+ROM2 read/blit, **not** the standard Portfolio font API (that SDK/API
+path remains not exercised; blockers are documented in
+`docs/KANJI_RUNTIME_COMPAT.md`, item 6), and it is not a hardware
+result. The management-header candidate remains an experimental,
+default-off builder option, not officially adopted.
 
-5DO (unmodified 1.27.0): `FiveDo.Cli info` accepts the cue image;
-`run --allow-unsigned-discs --bios <oss-BIOS>` stops with
-"Unsigned-disc support is enabled, but the RSA check patch site
-was not found in 'oss-3do-bios.bin'." — a 5DO-side requirement on
-the BIOS image, not a disc-format rejection. 5DO homebrew boot is
-therefore BLOCKED pending a compatible BIOS image for 5DO's
-unsigned-disc path; 5DO retail-disc results are in
+5DO v5 reproduction (supervisor; unmodified `FiveDo.Cli` 1.27.0,
+oss-BIOS ROM1, current standard-sync/BCD MODE1/2352 disc, 300 frames,
+KPRINT enabled, **no `--allow-unsigned-discs`**; local logs and
+captures withheld, no retail disclosures): boot and KPRINT succeeded
+with the official headerless ROM2 (`KANJ hits=00000001`,
+`adbio_var=00000044`, `chunk=000e1e7f`, `offz=00002844`, `slot=1`).
+Controls: no-ROM2 `hits=00000000` and 10,244 pixels differ from
+official; management-header candidate vs official 0 pixels differ;
+glyph-change control vs official exactly 1 pixel at (70,44). Thus
+the official headerless ROM2 needs no management header for direct
+reads/rendering on 5DO.
+
+The earlier 5DO BLOCKED result applied only to
+`--allow-unsigned-discs`: that flag enables 5DO's RSA patcher, which
+reports patch site count 0 on oss-BIOS and rejects the BIOS image
+("Unsigned-disc support is enabled, but the RSA check patch site
+was not found in 'oss-3do-bios.bin'."). That is a flag-enabled
+patcher limitation, not an ordinary unsigned-disc boot failure and
+not a disc-format rejection; no fake RSA and no BIOS change are
+appropriate. 5DO retail-disc results are in
 `docs/KANJI_RUNTIME_ROUND13.md`.
+
+## Focused host regression test
+
+```
+$ python3 -m unittest tools/homebrew-kanji/test_make_disc.py -v
+```
+
+Checks the ECMA-130 sync/BCD MSF header, 2352-byte layout, zero
+EDC/ECC tail (documented emulator-only scope), and unchanged
+229-sector loader image.
 
 ## Licensing
 

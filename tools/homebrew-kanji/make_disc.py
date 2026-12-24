@@ -20,17 +20,25 @@ specification for discs booted under oss-BIOS):
     byte at 0x94. Handoff jumps to kernel start (the branch).
 
 Outputs raw 2048-byte-sector image by default; --cue2352 also
-writes a MODE1/2352 .bin + .cue pair (CD sync/header wrapped),
-which FiveDo.Cli's disc reader accepts (raw 2048 .bin is rejected
-by FiveDo as "neither CD sync header nor 2048-byte sectors" when
-the size is not a whole sector count, and by extension its cue
+writes a MODE1/2352 .bin + .cue pair (ECMA-130 12-byte sync
+00 FF*10 00, BCD A-MIN/A-SEC/A-FRAC header + mode 01, 2048 user
+bytes), which FiveDo.Cli's disc reader accepts (raw 2048 .bin is
+rejected by FiveDo as "neither CD sync header nor 2048-byte sectors"
+when the size is not a whole sector count, and by extension its cue
 path is the reliable container).
+
+SCOPE LIMIT (CR13-02): the 288-byte MODE1 EDC/intermediate/ECC tail
+is deliberately ZERO. EDC/ECC are NOT computed, so the --cue2352
+container is for emulator validation only (the emulators read user
+data); it is not a spec-compliant, burnable CD image. Computing a
+valid ECMA-130 EDC + RS ECC is out of scope for this test disc.
 """
 import struct
 import sys
 from pathlib import Path
 
 SECTOR = 2048
+SYNC = b"\x00" + b"\xff" * 10 + b"\x00"  # ECMA-130 14.1 sync field
 KERNEL_DEST = 0x00010000
 KERNEL_VERSION = 24  # >=24 selects BootData handoff ABI (src/main.c)
 
@@ -122,15 +130,27 @@ def build(probe_path):
     return bytes(image)
 
 
+def bcd_msf(lba):
+    """ECMA-130 14.2/22.3.3 absolute MSF as three BCD bytes (A-MIN/SEC/FRAC)."""
+    minute, rem = divmod(lba, 4500)
+    second, frame = divmod(rem, 75)
+    if minute > 99:
+        raise ValueError(f"MSF minute out of BCD range: {minute}")
+    return bytes((((v // 10) << 4) | (v % 10)) for v in (minute, second, frame))
+
+
 def write_cue2352(image, bin_path):
+    if len(image) % SECTOR:
+        raise ValueError("image length must be a whole number of 2048-byte sectors")
     out = bytearray()
     n = len(image) // SECTOR
     for idx in range(n):
         sec = image[idx * SECTOR:(idx + 1) * SECTOR]
-        sync = b"\0" * 10 + b"\xff\xff"  # MODE1 sync: 00*10 FF FF
-        lba = idx + 150
-        hdr = bytes([lba // 4500, (lba % 4500) // 75, lba % 75, 1])
-        out += sync + hdr + sec + b"\0" * 288  # MODE1: 12+4+2048+288=2352
+        hdr = bcd_msf(idx + 150) + b"\x01"  # BCD MSF + MODE1 sector mode
+        # ECMA-130: 12 sync + 4 header + 2048 user + 4 EDC + 8 intermediate
+        # + 276 ECC = 2352. EDC/ECC tail stays zero (emulator-validation
+        # scope only; see module docstring and tools/homebrew-kanji/README.md).
+        out += SYNC + hdr + sec + b"\0" * 288
     Path(bin_path).write_bytes(bytes(out))
     cue = Path(str(bin_path) + ".cue")
     cue.write_text(
