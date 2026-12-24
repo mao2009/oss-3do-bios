@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+# Build, test and run the strict 3DO quality gate.
+#
+# BiosDevKit is fetched at the commit this repository pins and built here, so
+# the validator that runs is reproducible from source rather than assumed from
+# a developer machine.  A binary digest is environment-specific and is not
+# pinned; the source commit, version and report are.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BIOSDEVKIT_COMMIT: 1dacf1af85e782e0456934d6ba350e195eb39b9d
+  BIOSDEVKIT_BRANCH: mao2009/3do-platform
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the ARM cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch and build the pinned BiosDevKit
+        run: |
+          git clone --filter=blob:none https://github.com/mao2009/BiosDevKit.git "$RUNNER_TEMP/BiosDevKit"
+          git -C "$RUNNER_TEMP/BiosDevKit" fetch origin "$BIOSDEVKIT_BRANCH"
+          git -C "$RUNNER_TEMP/BiosDevKit" checkout --detach "$BIOSDEVKIT_COMMIT"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/BiosDevKit/Cargo.toml"
+          echo "BIOSDEVKIT=$RUNNER_TEMP/BiosDevKit/target/release/biosdevkit" >> "$GITHUB_ENV"
+          echo "BIOSDEVKIT_SOURCE=$RUNNER_TEMP/BiosDevKit" >> "$GITHUB_ENV"
+
+      - name: Build the ROM
+        run: make
+
+      - name: Unit tests and the strict quality gate
+        run: make test BIOSDEVKIT_TIMEOUT=120
+
+      - name: Sanitizers and fuzzing
+        run: make test-sanitize
