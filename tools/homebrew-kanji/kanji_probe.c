@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal GCC-built 3DO homebrew probe (CR09-13, Round 13 v3).
+/* Minimal GCC-built 3DO homebrew probe (CR09-13, Round 13 v4).
  *
  * Booted as the disc OS kernel via tools/homebrew-kanji/make_disc.py
  * (format per this repo's src/loader.c + src/disc_parse.c, which are
@@ -142,7 +142,6 @@ void kanji_probe_main(void)
             }
         }
     }
-    *CLIO_ADBIO = saved;
     kprint_str("\nKANJ hits=");
     kprint_hex(page[1]);
     kprint_str(" adbio_var=");
@@ -171,6 +170,7 @@ void kanji_probe_main(void)
         kprint_hex(*(volatile u32 *)(jf + 0x5C));
     }
     kprint_str("\n");
+    *CLIO_ADBIO = saved;
     page[16] = 0xC0FFEE01u; /* completed */
     for (;;) {
         /* halt in place; emulator timeout ends the run */

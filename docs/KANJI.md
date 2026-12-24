@@ -213,9 +213,11 @@ adjudication; the official Makefile path does not enable it.
   signature (see `docs/KANJI_RUNTIME_COMPAT.md`). The experimental
   `--management-header` builder flag restores recognition, but is
   default-off pending Owner adjudication (it changes the ROM hash).
-- The GCC homebrew probe (`tools/homebrew-kanji/`) builds and passes
-  the ARM60 ISA check, but booting it needs a 3DO disc image /
-  Portfolio executable builder that is not available (BLOCKED).
+- The GCC homebrew probe (`tools/homebrew-kanji/`) boots on Opera
+  via `make_disc.py` and proves direct ROM2 glyph reads/rendering
+  (Round 13, see `docs/KANJI_RUNTIME_ROUND13.md`); 5DO homebrew
+  boot is BLOCKED by 5DO's RSA patch-site requirement on the BIOS
+  image for unsigned discs.
 - JFNT is an experimental compatibility layout, not a verified clone of
   the retail format.
 - The JFNT revision field semantics are unconfirmed.

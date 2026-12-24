@@ -44,8 +44,13 @@ class TransactionalMake(unittest.TestCase):
         self.current = self.kdir / "current"
         self.assertTrue(self.current.is_symlink())
 
-    def staging_leftovers(self) -> list[str]:
-        return [p.name for p in self.kdir.iterdir() if ".stage" in p.name or ".fontstage" in p.name]
+    def staging_leftovers(self, root: Path | None = None) -> list[str]:
+        root = root or self.kdir
+        names = [p.name for p in root.iterdir()] if root.is_dir() else []
+        gens = root / "generations"
+        if gens.is_dir():
+            names += [p.name for p in gens.iterdir()]
+        return [n for n in names if ".stage" in n or ".fontstage" in n or ".gen." in n]
 
     def test_failed_build_preserves_published_generation(self) -> None:
         before = os.readlink(self.current)
@@ -159,7 +164,7 @@ class TransactionalMake(unittest.TestCase):
         # No current may exist for a first build
         self.assertFalse((fresh / "current").exists())
         # No leftover staging/temp dirs
-        self.assertEqual(self.staging_leftovers(), [])
+        self.assertEqual(self.staging_leftovers(fresh), [])
         gens = fresh / "generations"
         stray = [p.name for p in gens.iterdir()] if gens.is_dir() else []
         self.assertEqual(stray, [])

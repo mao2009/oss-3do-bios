@@ -103,6 +103,10 @@ def build(probe_path):
     os_component = component([(KERNEL_DEST, kernel)])
     misc_component = component([(0x00020000, bytes(128))])
 
+    if len(os_component) > SECTOR or len(misc_component) > SECTOR:
+        raise SystemExit(
+            "component exceeds one sector; RomTag offsets are fixed "
+            "(OS=1, misc=2) — grow the disc layout first")
     romtag = bytearray()
     romtag += romtag_entry(0x0F, 0x07, 1, len(os_component))
     romtag += romtag_entry(0x0F, 0x0F, 2, len(misc_component))
@@ -123,7 +127,7 @@ def write_cue2352(image, bin_path):
     n = len(image) // SECTOR
     for idx in range(n):
         sec = image[idx * SECTOR:(idx + 1) * SECTOR]
-        sync = b"\0" * 10 + b"\x01\0"
+        sync = b"\0" * 10 + b"\xff\xff"  # MODE1 sync: 00*10 FF FF
         lba = idx + 150
         hdr = bytes([lba // 4500, (lba % 4500) // 75, lba % 75, 1])
         out += sync + hdr + sec + b"\0" * 288  # MODE1: 12+4+2048+288=2352
