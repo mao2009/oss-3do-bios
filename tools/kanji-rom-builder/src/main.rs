@@ -84,57 +84,59 @@ fn onebpp_to_4bpp(glyph: &[u8], width: usize) -> Vec<u8> {
     out
 }
 
+/// Slots per JIS X 0208 ku row: ten runs 1..=94 within each row.
+const SLOTS_PER_KU: usize = 94;
+/// Included ku rows before the gap are ku 1..=8, so the second
+/// included range (ku 16..) starts at block 8.
+const FIRST_INCLUDED_ROWS: usize = 8;
+
 fn sjis_full_index(high: u8, low: u8) -> Option<usize> {
-    let c = ((high as u16) << 8) | low as u16;
-    if !((0x81..=0x9F).contains(&high) || (0xE0..=0xFC).contains(&high)) {
-        return None;
-    }
-    if !((0x40..=0x7E).contains(&low) || (0x80..=0xFC).contains(&low)) {
-        return None;
-    }
-    let level2 = (0x989F..=0xEAFC).contains(&c);
-    let i = if !level2 {
-        if (0x8140..=0x84FC).contains(&c) {
-            if low <= 0x7E {
-                (high as usize - 0x81) * 188 + (low as usize - 0x40)
-            } else {
-                (high as usize - 0x81) * 188 + (low as usize - 0x41)
-            }
-        } else if (0x889F..=0x88FC).contains(&c) {
-            c as usize - 34223
-        } else if (0x8940..=0x987E).contains(&c) {
-            if low <= 0x7E {
-                (high as usize - 0x89) * 188 + (low as usize) + 782
-            } else {
-                (high as usize - 0x89) * 188 + (low as usize) + 781
-            }
-        } else {
-            return None;
-        }
-    } else {
-        if (0x989F..=0x98FC).contains(&c) {
-            3760usize + (low as usize) - 159
-        } else if (0x9940..=0x9FFC).contains(&c) {
-            if low <= 0x7E {
-                (high as usize - 0x99) * 188 + (low as usize) + 3790
-            } else {
-                (high as usize - 0x99) * 188 + (low as usize) + 3789
-            }
-        } else if (0xE040..=0xEAFC).contains(&c) {
-            if low <= 0x7E {
-                (high as usize - 0xE0) * 188 + (low as usize) + 5106
-            } else {
-                (high as usize - 0xE0) * 188 + (low as usize) + 5105
-            }
-        } else {
-            return None;
-        }
+    // Validate the lead byte and compute the first (odd) ku of its
+    // pair. Each lead encodes two consecutive ku rows: leads
+    // 0x81..=0x9F start at ku 1, 3, 5, ... and leads 0xE0..=0xFC
+    // start at ku 63, 65, 67, ... .
+    let first_ku: usize = match high {
+        0x81..=0x9F => 1 + 2 * (high - 0x81) as usize,
+        0xE0..=0xFC => 63 + 2 * (high - 0xE0) as usize,
+        _ => return None,
     };
-    if i >= FULL_COUNT {
-        None
-    } else {
-        Some(i)
+
+    // Validate the trail byte and select ten plus the odd/even ku.
+    // 0x40..=0x7E -> odd ku, ten = low - 0x3F (1..=63)
+    // 0x80..=0x9E -> odd ku, ten = low - 0x40 (64..=94)
+    // 0x9F..=0xFC -> even ku, ten = low - 0x9E (1..=94)
+    // 0x7F and all other trail bytes are invalid.
+    let (ku, ten): (usize, usize) = match low {
+        0x40..=0x7E => (first_ku, (low - 0x3F) as usize),
+        0x80..=0x9E => (first_ku, (low - 0x40) as usize),
+        0x9F..=0xFC => (first_ku + 1, (low - 0x9E) as usize),
+        _ => return None,
+    };
+
+    // Ku 47 ten 64..=94 have no valid code in this layout; their
+    // physical slots exist in the numbering below but stay blank.
+    if ku == 47 && (64..=94).contains(&ten) {
+        return None;
     }
+
+    // Physical slots are ordered by ku, then ten, 94 per ku, but
+    // only ku 1..=8 and 16..=84 have slots; ku 9..=15 and ku above
+    // 84 have none. The block index therefore counts included rows
+    // only: the second range starts at block 8, the row count of
+    // the first range.
+    let block: usize = match ku {
+        1..=8 => ku - 1,
+        16..=84 => FIRST_INCLUDED_ROWS + (ku - 16),
+        _ => return None,
+    };
+
+    // Slot index, capped at the physical slot count (FULL_COUNT).
+    // Ku 84 starts at block 76 (slot 7144), so only ten 1..=4 fit.
+    let slot = block * SLOTS_PER_KU + (ten - 1);
+    if slot >= FULL_COUNT {
+        return None;
+    }
+    Some(slot)
 }
 
 fn half_glyph_to_4bpp(glyph: &[u8]) -> Option<Vec<u8>> {
@@ -190,7 +192,7 @@ fn write_jfnt_header(rom: &mut [u8]) {
     // and offsetCopyright points at the copyright string inside the chunk.
     let magic = b"JFNT";
     rom[CHUNK_START..CHUNK_START + 4].copy_from_slice(magic);
-    let fields: [(usize, u32); 26] = [
+    let fields: [(usize, u32); 28] = [
         (0x04, CHUNK_SIZE),              // chunk_size
         (0x08, 0),                       // version
         (0x0C, 132),                     // headerLength
@@ -217,6 +219,8 @@ fn write_jfnt_header(rom: &mut [u8]) {
         (0x60, COPYRIGHT_OFFSET as u32), // offsetCopyright (chunk-relative)
         (0x64, 0),                       // offsetTypeFaceName
         (0x68, 0x07C90C0A),              // revision (spec value; semantics unknown)
+        (0x6C, 0),                       // compression
+        (0x70, 0),                       // charCode
     ];
     for (off, val) in fields {
         write_u32_be(rom, CHUNK_START + off, val);
@@ -356,6 +360,47 @@ mod tests {
     #[test]
     fn jis_index_basic() {
         assert_eq!(sjis_full_index(0x81, 0x40), Some(0));
+    }
+    #[test]
+    fn full_index_ku_ten_boundaries() {
+        // Ku/ten conversion edges: ku 1 ten 63/64/94, ku 2 ten 1/94.
+        assert_eq!(sjis_full_index(0x81, 0x7E), Some(62));
+        assert_eq!(sjis_full_index(0x81, 0x80), Some(63));
+        assert_eq!(sjis_full_index(0x81, 0x9E), Some(93));
+        assert_eq!(sjis_full_index(0x81, 0x9F), Some(94));
+        assert_eq!(sjis_full_index(0x81, 0xFC), Some(187));
+        // Block gap: ku 8 ends at slot 751, ku 16 starts at 752,
+        // and ku 9..=15 have no slots.
+        assert_eq!(sjis_full_index(0x84, 0xFC), Some(751));
+        assert_eq!(sjis_full_index(0x88, 0x9F), Some(752));
+        assert_eq!(sjis_full_index(0x85, 0x40), None);
+        assert_eq!(sjis_full_index(0x88, 0x40), None);
+        assert_eq!(sjis_full_index(0x87, 0x9F), None);
+    }
+    #[test]
+    fn full_index_exclusions_and_limits() {
+        // Ku 47 ten 64..=94 excluded; ku 48 follows at slot 3760.
+        assert_eq!(sjis_full_index(0x98, 0x7E), Some(3728));
+        assert_eq!(sjis_full_index(0x98, 0x80), None);
+        assert_eq!(sjis_full_index(0x98, 0x9E), None);
+        assert_eq!(sjis_full_index(0x98, 0x9F), Some(3760));
+        // Physical limit 7148: ku 84 ten 1..=4 fit, ten 5 does not.
+        assert_eq!(sjis_full_index(0xEA, 0x9F), Some(7144));
+        assert_eq!(sjis_full_index(0xEA, 0xA2), Some(7147));
+        assert_eq!(sjis_full_index(0xEA, 0xA3), None);
+        assert_eq!(sjis_full_index(0xEA, 0xFC), None);
+        // Ku above 84 have no slots.
+        assert_eq!(sjis_full_index(0xEB, 0x40), None);
+        assert_eq!(sjis_full_index(0xEB, 0x9F), None);
+    }
+    #[test]
+    fn full_index_invalid_bytes() {
+        assert_eq!(sjis_full_index(0x80, 0x40), None);
+        assert_eq!(sjis_full_index(0xA0, 0x40), None);
+        assert_eq!(sjis_full_index(0xFD, 0x40), None);
+        assert_eq!(sjis_full_index(0x81, 0x3F), None);
+        assert_eq!(sjis_full_index(0x81, 0x7F), None);
+        assert_eq!(sjis_full_index(0x81, 0xFD), None);
     }
     #[test]
     fn rom_size() {
