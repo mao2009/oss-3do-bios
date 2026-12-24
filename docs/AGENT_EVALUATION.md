@@ -102,3 +102,36 @@ additionally covered by independent read-only review either way.
   #7 (protect trusted collectors/evidence stores); BiosDevKit #57
   (generic ROM header/provenance validation contracts). No evaluator
   or enforcer code was modified here; no policy was relaxed.
+
+## Round 12 addendum
+
+- Collector v3: content-based execution snapshot (HEAD + index
+  diff hash + SHA-256 of every tracked and non-ignored untracked
+  file, incl. converter/verifier/collector/Cargo.lock/Makefile),
+  compared before/after the run; mismatch yields exit 3
+  (EVIDENCE_INVALID), never a pass. Precedence (CR11-06): any
+  FAIL/ERROR/TIMEOUT -> failure; else any required SKIPPED ->
+  partial (exit 2); else success. Unit-tested
+  (`tools/test_collect_evaluation_evidence.py`, 7 cases).
+  `--skip-kanji` now demonstrably yields exit 2 with the skipped
+  check named. The transactional make tests are in the collector's
+  required command list (CR11-07).
+- Trusted collector copy: `/tmp/opencode/trusted-collector/` with
+  pinned SHA-256
+  `a89d203194c3bbc92ffe3fe56ca4c2726eb0dea1d1f035d5827dff8d1663650c`
+  (the collector also embeds its own content hash in every report's
+  snapshot, so tampering with the in-repo copy is detectable
+  against the pinned copy). Tamper demonstration: appending one
+  line changes the digest (`2e9331c1…`), i.e. detectable.
+- Enforcer demonstration (sandbox `/tmp/opencode/enforcer-test`,
+  init + pinned policy with `trusted-collector/**` and `evidence/**`
+  in worker `not_paths`): `agent-enforcer authorize --agent worker
+  --operation fs.write --path trusted-collector/...` returned
+  **DENY**. Residual boundary: this proves the decision layer only;
+  no runtime hook was installed in this session's agent harness, so
+  process-level enforcement remains future work (filed on
+  agent-enforcer-rs#7 follow-up comments).
+- Evaluator Round 12: trusted analyzer channel re-run at final
+  HEAD (see PR/session report); termination remains
+  EVIDENCE_REQUIRED for kind-ceiling reasons documented in Round 10
+  (AE-F09#15). Classification: EVALUATOR_PARTIAL.

@@ -96,6 +96,28 @@ class OutputSafety(unittest.TestCase):
         self.assertTrue(marker.is_file())
         self.assertEqual(self.temp_leftovers(), [])
 
+    def test_management_header_only_changes_prefix(self) -> None:
+        # CR11-10: --management-header touches only the 132-byte
+        # prefix; JFNT chunk and glyphs stay byte-identical.
+        plain = self.dir / "plain.bin"
+        mgmt = self.dir / "mgmt.bin"
+        r1 = run_builder("--source", "custom", str(self.hex_path), str(plain))
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        r2 = run_builder(
+            "--source", "custom", "--management-header",
+            str(self.hex_path), str(mgmt),
+        )
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        a = plain.read_bytes()
+        b = mgmt.read_bytes()
+        self.assertEqual(len(a), len(b))
+        self.assertEqual(a[0x84:], b[0x84:])
+        self.assertEqual(b[0x00:0x04], (0x015A5A5A).to_bytes(4, "big"))
+        self.assertEqual(b[0x04:0x08], (0x5A5A0100).to_bytes(4, "big"))
+        self.assertEqual(b[0x28:0x2C], b"rom2")
+        self.assertTrue(all(x == 0 for x in b[0x08:0x28]))
+        self.assertTrue(all(x == 0 for x in b[0x2C:0x84]))
+
     def test_second_successful_build_replaces_atomically(self) -> None:
         first = run_builder(
             "--source", "custom", str(self.hex_path), str(self.out)

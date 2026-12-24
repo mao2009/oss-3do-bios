@@ -393,6 +393,24 @@ enabled in the official Makefile path. This is format interop
 the image remains recognisably "unrecognized" as a specific retail
 image in 5DO metadata, and no genuine hash/name/data is copied.
 
+## Round 12 addendum (CR11-11/12): Opera regression + 5DO guest-read search
+
+- **Opera (r13, modified) x oss-BIOS x management-header ROM:**
+  loads (`loaded FONT ROM`), 10,000 frames, final frame hash
+  identical to the headerless generated-ROM run R3 — no Opera
+  regression from the prefix bytes (JFNT chunk unchanged).
+- **5DO guest-read search (negative):** VRAM dumps (2 MiB at guest
+  `0x04000000`, 10,000 frames) from runs with the management-header
+  ROM and with the genuine ROM were searched for ROM glyph patterns
+  (4bpp slot bitmaps from both ROMs). Neither dump contains glyph
+  patterns from either ROM (sampled slots), i.e. in the tested
+  window the disc does not copy ROM2 glyphs into VRAM — consistent
+  with disc-resident text. `GUEST_READ_PROVEN` therefore remains
+  unachieved by direct pattern evidence; the Round-11 frame-
+  equivalence result (headered generated ROM matching the genuine
+  run) remains the strongest indirect evidence that the guest
+  platform probe path is taken. No rendering claim is made.
+
 ## What would unblock the remaining items
 
 - Item 5: a retail title/screen known to render via the Portfolio

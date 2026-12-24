@@ -164,6 +164,36 @@ check `wc -c` prints 1048576, compare `sha256sum` output against the
 table above, and repeat the convert/build into a second directory and
 `cmp` the results.
 
+### Management header before the JFNT chunk (experimental, CR11-09/10/14)
+
+The builder's default-off `--management-header` flag writes a minimal
+132-byte management/volume-header signature before the JFNT chunk
+(at `0x84`). Field classification, from structural measurement of
+locally held reference images (offsets/sizes only; no genuine bytes
+or strings are copied into this repository or its outputs beyond the
+format signature constants below):
+
+| Offset | Field | Class | Basis |
+|---|---|---|---|
+| `0x00` (u32) | sync word `0x015A5A5A` | VERIFIED (presence) | 5DO volume-header signature behaviour; Round-11 experiment |
+| `0x04` (u32) | sync word `0x5A5A0100` | VERIFIED (presence) | same experiment |
+| `0x28` (4 bytes) | ASCII tag `rom2` | VERIFIED (presence) | same experiment |
+| other prefix bytes | zero (our implementation) | INFERRED | reference images carry additional size/flag words here; semantics UNKNOWN beyond that |
+| `0x84` | JFNT chunk start (unchanged) | VERIFIED | our JFNT layout; no overlap by construction (prefix < 0x84) |
+
+Without the signature, 5DO 1.27.0 classifies the image as an
+unrecognized primary BIOS and does not map it guest-visibly
+(Round-11 experiment); with only the signature words + tag added,
+it is classified Secondary and guest behaviour matches the
+genuine-ROM run on the tested title (frame hashes in
+`docs/KANJI_RUNTIME_COMPAT.md`). The signature constants are format
+identifiers (like the `JFNT` magic), implemented independently
+here; no genuine header payload, names, hashes, or glyph data are
+reproduced. Enabling this for the official image changes bytes
+`0x00..0x84` and thus the ROM SHA-256, so it requires the
+hash-change record and Owner adjudication; the official Makefile
+path does not enable it.
+
 ## Known limitations
 
 - Japanese glyph rendering via ROM2 in real games is **BLOCKED**:

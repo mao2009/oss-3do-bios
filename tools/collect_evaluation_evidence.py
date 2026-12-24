@@ -46,6 +46,62 @@ def run(name: str, argv: list[str], timeout: int = 900) -> dict:
     }
 
 
+def overall_exit(results: list[dict], skipped: list[str]) -> int:
+    """CR11-06 precedence: FAIL/ERROR (any non-{0,2} exit, incl.
+    timeout 124) -> 1 (failure); else any required SKIPPED -> 2
+    (partial); else 0 (success). A skipped entry carries exit 2 in
+    results by construction and never masks a failure."""
+    for r in results:
+        if r["exit_code"] not in (0, 2):
+            return 1
+    if skipped:
+        return 2
+    if any(r["exit_code"] == 2 for r in results):
+        return 2
+    return 0
+
+
+def _content_snapshot(root: Path) -> dict:
+    """Content-based snapshot (CR11-05): HEAD + index hash + hash of
+    every tracked file's bytes + every untracked file's bytes.
+    (A `git status` string hash alone is NOT content identity.)"""
+    import hashlib as _hl
+
+    def git(*a: str) -> str:
+        return subprocess.run(
+            ["git", *a], cwd=root, capture_output=True, text=True, check=True
+        ).stdout
+
+    def file_hash(rel: str) -> str:
+        return _hl.sha256((root / rel).read_bytes()).hexdigest()
+
+    tracked = [l for l in git("ls-files").splitlines() if l]
+    staged = git("diff", "--cached")
+    unstaged = git("diff")
+    files = {}
+    for rel in tracked:
+        if (root / rel).is_file():
+            files[rel] = file_hash(rel)
+    untracked = {}
+    # --exclude-standard respects .gitignore, so build outputs the
+    # checks themselves produce (target/, build/) are not mistaken
+    # for mid-run tampering.
+    for rel in git("ls-files", "--others", "--exclude-standard").splitlines():
+        rel = rel.strip()
+        if rel and (root / rel).is_file():
+            untracked[rel] = file_hash(rel)
+    return {
+        "head": git("rev-parse", "HEAD").strip(),
+        "index_sha256": _hl.sha256(staged.encode()).hexdigest(),
+        "worktree_diff_sha256": _hl.sha256(unstaged.encode()).hexdigest(),
+        "files": files,
+        "untracked": untracked,
+        "collector_sha256": _hl.sha256(
+            (root / "tools/collect_evaluation_evidence.py").read_bytes()
+        ).hexdigest(),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", required=True, help="analyzer-report JSON path")
@@ -53,40 +109,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="skip make kanji-rom verify-kanji-rom")
     args = ap.parse_args(argv)
 
-    head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT,
-        capture_output=True, text=True, check=True,
-    ).stdout.strip()
-    # CR10-10/11: execution-snapshot identity + explicit skip state.
-    # The report binds HEAD + dirty/untracked state + hashes of the
-    # test definitions that will run, so a reviewer can tell exactly
-    # what was executed. Skipped checks are recorded as SKIPPED with
-    # exit_code 2 (partial) — never as a pass.
-    status = subprocess.run(
-        ["git", "status", "--porcelain"], cwd=REPO_ROOT,
-        capture_output=True, text=True, check=True,
-    ).stdout
-    import hashlib as _hl
-    snapshot = {
-        "head": head,
-        "dirty": bool(status.strip()),
-        "status_sha256": _hl.sha256(status.encode()).hexdigest(),
-        "untracked": [l[3:] for l in status.splitlines() if l.startswith("??")],
-    }
-    for tf in sorted(REPO_ROOT.glob("tools/test_kanji_*.py")) + [
-        REPO_ROOT / "tools/test_bdf_to_kanji_hex.py",
-        REPO_ROOT / "tools/bdf_to_kanji_hex.py",
-        REPO_ROOT / "tools/verify_kanji_rom.py",
-        REPO_ROOT / "tools/collect_evaluation_evidence.py",
-        REPO_ROOT / "tools/kanji-rom-builder/src/main.rs",
-        REPO_ROOT / "tools/kanji-rom-builder/Cargo.lock",
-        REPO_ROOT / "Makefile",
-    ]:
-        if tf.is_file():
-            snapshot[str(tf.relative_to(REPO_ROOT))] = _hl.sha256(
-                tf.read_bytes()
-            ).hexdigest()
-
+    snapshot_before = _content_snapshot(REPO_ROOT)
+    head = snapshot_before["head"]
     commands = [
         ("cargo-fmt-clippy-test", [
             "sh", "-c",
@@ -97,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         ("python-converter-tests", [sys.executable, "tools/test_bdf_to_kanji_hex.py"]),
         ("python-roundtrip-tests", [sys.executable, "tools/test_kanji_rom_roundtrip.py"]),
         ("python-output-safety-tests", [sys.executable, "tools/test_kanji_output_safety.py"]),
+        ("python-transactional-tests", [sys.executable, "tools/test_kanji_make_transactional.py"]),
     ]
     if not args.skip_kanji:
         commands.append(
@@ -112,20 +137,24 @@ def main(argv: list[str] | None = None) -> int:
         results.append({"name": "make-kanji-rom-verify-repro",
                         "exit_code": 2, "seconds": 0,
                         "output_tail": ["SKIPPED via --skip-kanji"]})
-    overall = 0 if all(r["exit_code"] == 0 for r in results) else (2 if skipped else 1)
+    snapshot_after = _content_snapshot(REPO_ROOT)
+    snapshot_mismatch = snapshot_before != snapshot_after
+    overall = 3 if snapshot_mismatch else overall_exit(results, skipped)
     findings = [
         {"code": f"check:{r['name']}", "count": 1 if r["exit_code"] == 0 else 0}
         for r in results
     ]
     report = {
         "tool": "kanji-quality-collector",
-        "version": "2",
+        "version": "3",
         "head_sha": head,
         "exit_code": overall,
         "findings": findings,
         "checks": results,
         "skipped": skipped,
-        "snapshot": snapshot,
+        "snapshot": snapshot_before,
+        "snapshot_after": snapshot_after,
+        "snapshot_mismatch": snapshot_mismatch,
     }
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
     for r in results:

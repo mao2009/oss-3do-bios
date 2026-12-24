@@ -57,6 +57,20 @@ class TransactionalMake(unittest.TestCase):
         self.assertEqual((self.current / "kanji-rom.bin").read_bytes(), rom_before)
         self.assertEqual(self.staging_leftovers(), [])
 
+    def test_corrupt_existing_generation_refused(self) -> None:
+        # CR11-01 RED->GREEN: corrupt the published generation's HEX;
+        # the next build must refuse to reuse it and must not move
+        # `current`.
+        before = os.readlink(self.current)
+        gen_hex = self.current / "shinonome.hex"
+        data = bytearray(gen_hex.read_bytes())
+        data[10] ^= 0xFF
+        gen_hex.write_bytes(bytes(data))
+        result = run_make(self.kdir, [])
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("failed verification", result.stdout + result.stderr)
+        self.assertEqual(os.readlink(self.current), before)
+
     def test_parallel_first_publish_race_converges(self) -> None:
         # Fresh KANJI_DIR: both builders race the first publish of
         # the same generation; the loser must not nest its temp dir
@@ -82,7 +96,12 @@ class TransactionalMake(unittest.TestCase):
         names = sorted(p.name for p in gen_dirs[0].iterdir())
         self.assertEqual(
             names,
-            ["kanji-rom.bin", "shinonome-0.9.11p1.manifest.json", "shinonome.hex"],
+            [
+                "generation.json",
+                "kanji-rom.bin",
+                "shinonome-0.9.11p1.manifest.json",
+                "shinonome.hex",
+            ],
         )
         rom = (fresh / "current" / "kanji-rom.bin").read_bytes()
         self.assertEqual(len(rom), 1048576)

@@ -214,13 +214,17 @@ kanji-font: | $(KANJI_DIR)
 	@set -e; \
 	stage=$$(mktemp -d "$(KANJI_DIR)/.fontstage.XXXXXXXX"); \
 	trap 'rm -rf "$$stage"' EXIT; \
+	tmp=""; \
 	if [ -f "$(KANJI_ARCHIVE)" ]; then \
-	    echo "kanji-font: reusing cached $(KANJI_ARCHIVE) (verified below)"; \
+	    echo "kanji-font: reusing cached $(KANJI_ARCHIVE) via verified copy"; \
+	    tmp=$$(mktemp "$(KANJI_DIR)/.archive.XXXXXXXX"); \
+	    cp "$(KANJI_ARCHIVE)" "$$tmp"; \
 	elif [ -n "$(SHINONOME_ARCHIVE_LOCAL)" ]; then \
 	    echo "kanji-font: copying local archive $(SHINONOME_ARCHIVE_LOCAL)"; \
 	    tmp=$$(mktemp "$(KANJI_DIR)/.archive.XXXXXXXX"); \
-	    cp "$(SHINONOME_ARCHIVE_LOCAL)" "$$tmp"; \
-	    mv "$$tmp" "$(KANJI_ARCHIVE)"; \
+	    cp "$(SHINONOME_ARCHIVE_LOCAL)" "$$tmp" || { \
+	        echo "error: kanji font LOCAL COPY failed from $(SHINONOME_ARCHIVE_LOCAL)" >&2; \
+	        rm -f "$$tmp"; exit 1; }; \
 	else \
 	    tmp=$$(mktemp "$(KANJI_DIR)/.archive.XXXXXXXX"); \
 	    if curl --fail --silent --show-error --max-time 120 -o "$$tmp" "$(SHINONOME_URL)"; then \
@@ -234,17 +238,18 @@ kanji-font: | $(KANJI_DIR)
 	            rm -f "$$tmp"; exit $$rc; \
 	        fi; \
 	    fi; \
-	    mv "$$tmp" "$(KANJI_ARCHIVE)"; \
 	fi; \
-	printf '%s  %s\n' '$(SHINONOME_SHA256)' '$(KANJI_ARCHIVE)' | sha256sum -c - || { \
-	    echo "error: kanji font CHECKSUM mismatch for $(KANJI_ARCHIVE)" >&2; \
-	    echo "error: expected SHA-256 $(SHINONOME_SHA256); delete the file and re-run make kanji-font" >&2; \
-	    exit 1; }; \
-	tar -xjf "$(KANJI_ARCHIVE)" -C "$$stage"; \
+	printf '%s  %s\n' '$(SHINONOME_SHA256)' "$$tmp" | sha256sum -c - || { \
+	    echo "error: kanji font CHECKSUM mismatch (temp archive)" >&2; \
+	    echo "error: expected SHA-256 $(SHINONOME_SHA256); refusing extraction/publication" >&2; \
+	    rm -f "$$tmp"; exit 1; }; \
+	tar -xjf "$$tmp" -C "$$stage"; \
+	mv -Tf "$$tmp" "$(KANJI_ARCHIVE)" || cp -f "$$tmp" "$(KANJI_ARCHIVE)"; \
 	for f in shnmk16.bdf shnm8x16a.bdf shnm8x16r.bdf; do \
 	    cp "$$stage/shinonome-0.9.11/bdf/$$f" "$(KANJI_DIR)/.$$f.tmp.$$$$"; \
 	    mv "$(KANJI_DIR)/.$$f.tmp.$$$$" "$(KANJI_DIR)/$$f"; \
 	done; \
+	python3 -c "import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)" "$(KANJI_DIR)"; \
 	echo "kanji-font: staged BDFs published to $(KANJI_DIR)"
 
 # Transactional official build (CR10-01/02/03): build+verify in a
@@ -276,16 +281,47 @@ kanji-rom: kanji-font
 	rom_sha=$$(sha256sum "$$stage/kanji-rom.bin" | awk '{print $$1}'); \
 	gen="$(KANJI_GENERATIONS)/$$rom_sha"; \
 	mkdir -p "$(KANJI_GENERATIONS)"; \
+	verify_gen() { \
+	    _g="$$1"; \
+	    for f in shinonome.hex shinonome-0.9.11p1.manifest.json kanji-rom.bin; do \
+	        [ -f "$$_g/$$f" ] && [ ! -L "$$_g/$$f" ] || return 1; \
+	    done; \
+	    cmp -s "$$_g/kanji-rom.bin" "$$stage/kanji-rom.bin" || return 1; \
+	    cmp -s "$$_g/shinonome.hex" "$$stage/shinonome.hex" || return 1; \
+	    cmp -s "$$_g/shinonome-0.9.11p1.manifest.json" "$$stage/shinonome-0.9.11p1.manifest.json" || return 1; \
+	    if [ -f "$$_g/generation.json" ]; then \
+	        GEN_DIR="$$_g" python3 -c "import hashlib,json,os,sys; g=os.environ['GEN_DIR']; man=json.load(open(g+'/generation.json')); ok=all(hashlib.sha256(open(g+'/'+k,'rb').read()).hexdigest()==v for k,v in man['files'].items()); sys.exit(0 if ok else 1)" || return 1; \
+	    fi; \
+	    return 0; \
+	}; \
+	if [ -e "$$gen" ] && ! verify_gen "$$gen"; then \
+	    echo "error: existing generation $$gen failed verification (corrupt/incomplete/foreign); refusing publication, current untouched" >&2; \
+	    exit 1; \
+	fi; \
 	if [ ! -d "$$gen" ]; then \
 	    gtmp=$$(mktemp -d "$(KANJI_GENERATIONS)/.gen.XXXXXXXX"); \
 	    cp "$$stage/shinonome.hex" "$$gtmp/shinonome.hex"; \
 	    cp "$$stage/shinonome-0.9.11p1.manifest.json" "$$gtmp/shinonome-0.9.11p1.manifest.json"; \
 	    cp "$$stage/kanji-rom.bin" "$$gtmp/kanji-rom.bin"; \
-	    sync "$$gtmp/shinonome.hex" "$$gtmp/shinonome-0.9.11p1.manifest.json" "$$gtmp/kanji-rom.bin"; \
-	    mv -T "$$gtmp" "$$gen" || { if [ -d "$$gen" ]; then rm -rf "$$gtmp"; else echo "error: generation publish rename failed" >&2; exit 1; fi; }; \
+	    python3 -c "import hashlib,json,sys; [print(f, hashlib.sha256(open(f,'rb').read()).hexdigest()) for f in sys.argv[1:]]" "$$gtmp/shinonome.hex" "$$gtmp/shinonome-0.9.11p1.manifest.json" "$$gtmp/kanji-rom.bin" > "$$gtmp/.hashes.tmp"; \
+	    python3 -c "import json,sys; lines=[l.split() for l in open(sys.argv[1]) if l.strip()]; files={p.rsplit('/',1)[-1]: h for p,h in lines}; json.dump({'rom_sha256': files['kanji-rom.bin'], 'files': files, 'management_header': False, 'source': 'shinonome'}, open(sys.argv[2],'w'), indent=1, sort_keys=True)" "$$gtmp/.hashes.tmp" "$$gtmp/generation.json"; \
+	    rm -f "$$gtmp/.hashes.tmp"; \
+	    sync "$$gtmp/shinonome.hex" "$$gtmp/shinonome-0.9.11p1.manifest.json" "$$gtmp/kanji-rom.bin" "$$gtmp/generation.json"; \
+	    python3 -c "import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)" "$$gtmp"; \
+	    if ! mv -T "$$gtmp" "$$gen"; then \
+	        if [ -d "$$gen" ] && verify_gen "$$gen"; then \
+	            echo "kanji-rom: lost publish race to a verified identical generation; cleaning own temp" >&2; \
+	            rm -rf "$$gtmp"; \
+	        else \
+	            echo "error: generation publish rename failed and existing generation is not verified" >&2; \
+	            rm -rf "$$gtmp"; exit 1; \
+	        fi; \
+	    fi; \
+	    python3 -c "import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)" "$(KANJI_GENERATIONS)"; \
 	fi; \
 	ln -sfn "generations/$$rom_sha" "$(KANJI_DIR)/.current.tmp.$$$$"; \
 	mv -Tf "$(KANJI_DIR)/.current.tmp.$$$$" "$(KANJI_CURRENT)"; \
+	python3 -c "import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)" "$(KANJI_DIR)"; \
 	echo "kanji-rom: published generation $$rom_sha via $(KANJI_CURRENT)"; \
 	sha256sum "$$gen/shinonome.hex" "$$gen/shinonome-0.9.11p1.manifest.json" "$$gen/kanji-rom.bin"
 
