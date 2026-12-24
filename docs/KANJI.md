@@ -75,61 +75,81 @@ string instead of the Unifont one.
 ## Reproducible build procedure
 
 Font originals and the generated ROM are **not** committed to or
-distributed from this repository. Everything below happens under
-`build/kanji-font/` (already covered by `.gitignore`):
+distributed from this repository. Everything happens under
+`build/kanji-font/` (already covered by `.gitignore`), driven by the
+Makefile targets below. These targets need the network (step 1) and are
+deliberately **not** part of the default `make` / `make test` path, so
+the BIOS build never breaks when the font server is unreachable.
 
-1. Download the tarball:
+```sh
+make kanji-rom          # download + verify + extract + convert + build
+make verify-kanji-rom   # independent verifier, strict Shinonome mode
+make kanji-rom-repro    # second build in build/kanji-font/repro2, cmp
+```
 
-   ```sh
-   mkdir -p build/kanji-font
-   curl -o build/kanji-font/shinonome-0.9.11p1.tar.bz2 \
-     http://openlab.jp/efont/dist/shinonome/shinonome-0.9.11p1.tar.bz2
-   ```
+What each target does:
 
-2. Verify the checksum (abort on mismatch):
+1. `make kanji-font` downloads
+   `shinonome-0.9.11p1.tar.bz2` from
+   <http://openlab.jp/efont/dist/shinonome/shinonome-0.9.11p1.tar.bz2>
+   with `curl --fail --silent --show-error --max-time 120` (an existing
+   archive in `build/kanji-font/` is reused), verifies it against the
+   pinned SHA-256 with `sha256sum -c` (a download failure and a checksum
+   mismatch are reported distinctly and both abort), extracts it, and
+   copies the three BDFs (`shnmk16.bdf`, `shnm8x16a.bdf`,
+   `shnm8x16r.bdf`) into `build/kanji-font/`.
+2. `make kanji-rom` converts the BDFs to a Unicode HEX file (7,037 lines
+   expected) plus a manifest JSON, builds the 1 MiB ROM with the
+   Shinonome provenance string (`--source shinonome --manifest ...
+   --strict`), checks the ROM is exactly 1,048,576 bytes, and prints the
+   `sha256sum` of the HEX, manifest and ROM. The hashes are computed by
+   the Makefile itself; the builder's own printed hash is not parsed.
+3. `make verify-kanji-rom` runs `tools/verify_kanji_rom.py
+   --strict-shinonome` with the three BDFs, the HEX and the ROM, and
+   fails on any mismatch.
+4. `make kanji-rom-repro` re-runs the conversion and build into the
+   separate directory `build/kanji-font/repro2/` (reusing the extracted
+   BDFs) and requires the HEX and ROM to be byte-identical to the first
+   build (`cmp`).
 
-   ```sh
-   (cd build/kanji-font && \
-     echo '95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f  shinonome-0.9.11p1.tar.bz2' | sha256sum -c -)
-   ```
+CI runs exactly `make kanji-rom verify-kanji-rom kanji-rom-repro` as a
+separate network-dependent step after the BIOS build, tests and
+sanitizers; a failure there fails the job.
 
-3. Extract the three BDF files:
+### Expected hashes (reference values)
 
-   ```sh
-   tar -xjf build/kanji-font/shinonome-0.9.11p1.tar.bz2 -C build/kanji-font
-   cp build/kanji-font/shinonome-0.9.11/bdf/shnmk16.bdf \
-      build/kanji-font/shinonome-0.9.11/bdf/shnm8x16a.bdf \
-      build/kanji-font/shinonome-0.9.11/bdf/shnm8x16r.bdf \
-      build/kanji-font/
-   ```
+| Artefact | SHA-256 | Status |
+| --- | --- | --- |
+| `shinonome-0.9.11p1.tar.bz2` | `95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f` | Pinned and enforced by `make kanji-font` (`SHINONOME_SHA256`) |
+| `shinonome.hex` (7,037 lines) | `9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764` | Observed reference, measured 2026-12-24; not enforced by the Makefile |
+| `kanji-rom.bin` (1,048,576 bytes) | `19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2` | Observed reference, measured 2026-12-24; not enforced by the Makefile |
 
-4. Convert the BDFs to a Unicode HEX file (7,037 lines expected):
+The HEX and ROM values are recorded so a builder can tell at a glance
+whether their build matches the reference build. They are
+**expected-not-enforced**: the Makefile does not hard-fail on them.
+Reproducibility is enforced instead by `make kanji-rom-repro`
+(byte-identical second build in a separate directory) and content
+correctness by `make verify-kanji-rom`. If a legitimate toolchain or
+builder change alters the ROM bytes, update the reference values here
+in the same change that alters them, with the measurement date.
 
-   ```sh
-   python3 tools/bdf_to_kanji_hex.py \
-     --full build/kanji-font/shnmk16.bdf \
-     --half-ascii build/kanji-font/shnm8x16a.bdf \
-     --half-katakana build/kanji-font/shnm8x16r.bdf \
-     --out build/kanji-font/shinonome.hex
-   ```
+### Manual fallback
 
-5. Build the ROM with the Shinonome provenance string:
-
-   ```sh
-   cargo run --release --manifest-path tools/kanji-rom-builder/Cargo.toml -- \
-     --source shinonome \
-     build/kanji-font/shinonome.hex \
-     build/kanji-font/kanji-rom.bin
-   ```
-
-6. Verify size, checksum and reproducibility (build twice, compare):
-
-   ```sh
-   wc -c build/kanji-font/kanji-rom.bin   # must print 1048576
-   sha256sum build/kanji-font/kanji-rom.bin
-   # Repeat steps 4–5 writing kanji-rom-2.bin, then:
-   cmp build/kanji-font/kanji-rom.bin build/kanji-font/kanji-rom-2.bin
-   ```
+The Makefile targets above are the canonical procedure. If they cannot
+be used, the equivalent manual steps are: download the tarball to
+`build/kanji-font/`, verify it with
+`echo '95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f  shinonome-0.9.11p1.tar.bz2' | sha256sum -c -`,
+extract with `tar -xjf ... -C build/kanji-font` and copy the three BDFs
+out of `shinonome-0.9.11/bdf/`, convert with
+`python3 tools/bdf_to_kanji_hex.py --full ... --half-ascii ...
+--half-katakana ... --out build/kanji-font/shinonome.hex --manifest
+build/kanji-font/shinonome-0.9.11p1.manifest.json`, build with
+`cargo run --release --manifest-path tools/kanji-rom-builder/Cargo.toml
+-- --source shinonome --manifest ... --strict
+build/kanji-font/shinonome.hex build/kanji-font/kanji-rom.bin`, then
+check `wc -c` prints 1048576, compare `sha256sum` output against the
+table above, and repeat the convert/build into a second directory and
+`cmp` the results.
 
 ## Known limitations
 

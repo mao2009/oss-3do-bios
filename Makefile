@@ -153,6 +153,109 @@ test-biosdevkit-strict: $(TARGET).bin $(TARGET).elf
 	    $(if $(BIOSDEVKIT_SOURCE),--source $(BIOSDEVKIT_SOURCE),) \
 	    $(if $(BIOSDEVKIT),--biosdevkit $(BIOSDEVKIT),)
 
+# --- Kanji ROM (official Shinonome path; CR-05/CR-06) ---------------------
+# Network-dependent and deliberately NOT a dependency of `all` or `test`:
+# the default BIOS build/test path must never break because openlab.jp is
+# unreachable.  See docs/KANJI.md for the procedure and expected hashes.
+#
+# Integration dependency: `kanji-rom` passes `--manifest` to both the
+# converter and the builder and `--strict` to the builder; those flags
+# land with the builder/converter manifest work, and `verify-kanji-rom`
+# needs tools/verify_kanji_rom.py.  On a tree without them these targets
+# fail loudly at the converter/builder/verifier step.
+SHINONOME_URL ?= http://openlab.jp/efont/dist/shinonome/shinonome-0.9.11p1.tar.bz2
+SHINONOME_SHA256 := 95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f
+KANJI_DIR ?= $(BUILD)/kanji-font
+KANJI_ARCHIVE := $(KANJI_DIR)/shinonome-0.9.11p1.tar.bz2
+KANJI_EXTRACT_DIR := $(KANJI_DIR)/shinonome-0.9.11
+KANJI_BDF_FULL := $(KANJI_DIR)/shnmk16.bdf
+KANJI_BDF_HALF_ASCII := $(KANJI_DIR)/shnm8x16a.bdf
+KANJI_BDF_HALF_KATAKANA := $(KANJI_DIR)/shnm8x16r.bdf
+KANJI_MANIFEST := $(KANJI_DIR)/shinonome-0.9.11p1.manifest.json
+KANJI_HEX := $(KANJI_DIR)/shinonome.hex
+KANJI_ROM := $(KANJI_DIR)/kanji-rom.bin
+KANJI_ROM_SIZE := 1048576
+KANJI_REPRO_DIR := $(KANJI_DIR)/repro2
+
+$(KANJI_DIR):
+	mkdir -p $(KANJI_DIR)
+
+# Download (unless already present), checksum-verify, extract, and stage
+# the three BDFs in $(KANJI_DIR).  A curl failure and a checksum mismatch
+# are reported distinctly; either aborts the build.
+kanji-font: | $(KANJI_DIR)
+	@if [ -f "$(KANJI_ARCHIVE)" ]; then \
+	    echo "kanji-font: reusing existing $(KANJI_ARCHIVE)"; \
+	else \
+	    curl --fail --silent --show-error --max-time 120 \
+	        -o "$(KANJI_ARCHIVE).tmp" "$(SHINONOME_URL)" || { \
+	        rc=$$?; \
+	        echo "error: kanji font DOWNLOAD failed (curl exit $$rc) from $(SHINONOME_URL)" >&2; \
+	        rm -f "$(KANJI_ARCHIVE).tmp"; exit $$rc; }; \
+	    mv "$(KANJI_ARCHIVE).tmp" "$(KANJI_ARCHIVE)"; \
+	fi
+	@printf '%s  %s\n' '$(SHINONOME_SHA256)' '$(KANJI_ARCHIVE)' | sha256sum -c - || { \
+	    echo "error: kanji font CHECKSUM mismatch for $(KANJI_ARCHIVE)" >&2; \
+	    echo "error: expected SHA-256 $(SHINONOME_SHA256); delete the file and re-run make kanji-font" >&2; \
+	    exit 1; }
+	tar -xjf "$(KANJI_ARCHIVE)" -C "$(KANJI_DIR)"
+	cp "$(KANJI_EXTRACT_DIR)/bdf/shnmk16.bdf" \
+	   "$(KANJI_EXTRACT_DIR)/bdf/shnm8x16a.bdf" \
+	   "$(KANJI_EXTRACT_DIR)/bdf/shnm8x16r.bdf" \
+	   "$(KANJI_DIR)/"
+
+# Convert + build the official ROM, then check its size and print the
+# hashes.  The ROM hash is printed for the record (docs/KANJI.md lists
+# the observed reference values) but NOT enforced here: reproducibility
+# is enforced by kanji-rom-repro comparing two independent builds, and
+# content correctness by verify-kanji-rom.  Hashes are computed by this
+# Makefile with sha256sum, never parsed from builder output.
+kanji-rom: kanji-font
+	python3 tools/bdf_to_kanji_hex.py \
+	    --full $(KANJI_BDF_FULL) \
+	    --half-ascii $(KANJI_BDF_HALF_ASCII) \
+	    --half-katakana $(KANJI_BDF_HALF_KATAKANA) \
+	    --out $(KANJI_HEX) \
+	    --manifest $(KANJI_MANIFEST)
+	cargo run --release --manifest-path tools/kanji-rom-builder/Cargo.toml -- \
+	    --source shinonome --manifest $(KANJI_MANIFEST) --strict \
+	    $(KANJI_HEX) $(KANJI_ROM)
+	@test "$$(wc -c < "$(KANJI_ROM)" | tr -d ' ')" = "$(KANJI_ROM_SIZE)" || { \
+	    echo "error: kanji ROM size mismatch for $(KANJI_ROM) (expected $(KANJI_ROM_SIZE) bytes)" >&2; \
+	    exit 1; }
+	sha256sum $(KANJI_HEX) $(KANJI_MANIFEST) $(KANJI_ROM)
+
+# Independent verifier (tools/verify_kanji_rom.py): re-derives the
+# expected HEX/ROM content from the BDFs and compares, in strict mode.
+verify-kanji-rom: kanji-rom
+	python3 tools/verify_kanji_rom.py --strict-shinonome \
+	    --bdf-full $(KANJI_BDF_FULL) \
+	    --bdf-half-ascii $(KANJI_BDF_HALF_ASCII) \
+	    --bdf-half-katakana $(KANJI_BDF_HALF_KATAKANA) \
+	    --hex $(KANJI_HEX) \
+	    --rom $(KANJI_ROM)
+
+# Reproducibility gate: convert and build a second time into a separate
+# directory ($(KANJI_DIR)/repro2, reusing the already-extracted BDFs)
+# and require byte-identical HEX and ROM.
+kanji-rom-repro: kanji-rom
+	@mkdir -p $(KANJI_REPRO_DIR)
+	python3 tools/bdf_to_kanji_hex.py \
+	    --full $(KANJI_BDF_FULL) \
+	    --half-ascii $(KANJI_BDF_HALF_ASCII) \
+	    --half-katakana $(KANJI_BDF_HALF_KATAKANA) \
+	    --out $(KANJI_REPRO_DIR)/shinonome.hex \
+	    --manifest $(KANJI_REPRO_DIR)/shinonome-0.9.11p1.manifest.json
+	cargo run --release --manifest-path tools/kanji-rom-builder/Cargo.toml -- \
+	    --source shinonome --manifest $(KANJI_REPRO_DIR)/shinonome-0.9.11p1.manifest.json --strict \
+	    $(KANJI_REPRO_DIR)/shinonome.hex $(KANJI_REPRO_DIR)/kanji-rom.bin
+	@cmp $(KANJI_HEX) $(KANJI_REPRO_DIR)/shinonome.hex || { \
+	    echo "error: kanji HEX differs between $(KANJI_DIR) and $(KANJI_REPRO_DIR)" >&2; exit 1; }
+	@cmp $(KANJI_ROM) $(KANJI_REPRO_DIR)/kanji-rom.bin || { \
+	    echo "error: kanji ROM differs between $(KANJI_DIR) and $(KANJI_REPRO_DIR)" >&2; exit 1; }
+	@echo "kanji-rom-repro: PASS ($(KANJI_ROM) and $(KANJI_REPRO_DIR)/kanji-rom.bin are byte-identical)"
+	sha256sum $(KANJI_ROM) $(KANJI_REPRO_DIR)/kanji-rom.bin
+
 -include $(SOBJ:.o=.d) $(BUILD)/test_disc_parse.d $(BUILD)/test_mei_reply.d $(BUILD)/test_loader.d
 
 $(BUILD):
@@ -191,4 +294,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-biosdevkit test-biosdevkit-gate test-biosdevkit-strict test-sanitize
+.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-biosdevkit test-biosdevkit-gate test-biosdevkit-strict test-sanitize kanji-font kanji-rom verify-kanji-rom kanji-rom-repro

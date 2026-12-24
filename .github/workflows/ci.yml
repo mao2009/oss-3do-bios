@@ -49,3 +49,14 @@ jobs:
 
       - name: Sanitizers and fuzzing
         run: make test-sanitize
+
+      # Network-dependent step (CR-05/CR-06): downloads the pinned
+      # Shinonome 0.9.11p1 tarball from openlab.jp (the Makefile verifies
+      # its SHA-256 before extracting), builds the official Kanji ROM,
+      # verifies it against the BDFs, and rebuilds it in a second
+      # directory to prove byte-identical reproducibility.  A failure
+      # here fails the job.  It is deliberately not part of `make` or
+      # `make test`, so the BIOS build/test path never depends on the
+      # network; the existing gates above are unchanged.
+      - name: Build official Kanji ROM
+        run: make kanji-rom verify-kanji-rom kanji-rom-repro
