@@ -103,7 +103,7 @@ What each target does:
 2. `make kanji-rom` converts the BDFs to a Unicode HEX file (7,037 lines
    expected) plus a manifest JSON, builds the 1 MiB ROM with the
    Shinonome provenance string (`--source shinonome --manifest ...
-   --strict`), checks the ROM is exactly 1,048,576 bytes (manifest input filenames must be the canonical staged basenames `shnmk16.bdf`/`shnm8x16a.bdf`/`shnm8x16r.bdf`), and prints the
+   --strict`), checks the ROM is exactly 1,048,576 bytes (manifest input filenames must be the canonical staged basenames `shnmk16.bdf`/`shnm8x16a.bdf`/`shnm8x16r.bdf`; per-input hashes inside the manifest are format-checked only — provenance rests on the pinned output HEX hash), and prints the
    `sha256sum` of the HEX, manifest and ROM. The hashes are computed by
    the Makefile itself; the builder's own printed hash is not parsed.
 3. `make verify-kanji-rom` runs `tools/verify_kanji_rom.py

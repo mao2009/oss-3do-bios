@@ -88,7 +88,6 @@ EXPECTED_HEADER_FIELDS = [
     (0x60, COPYRIGHT_OFFSET), (0x64, 0), (0x68, 0x07C90C0A),
     (0x6C, 0), (0x70, 0),
 ]
-RESERVED_HEADER_OFFSETS = [0x08, 0x10, 0x18, 0x2C, 0x48, 0x4C, 0x50, 0x54, 0x64, 0x6C, 0x70]
 
 
 def ku_ten_to_sjis(ku: int, ten: int) -> bytes:
@@ -642,8 +641,15 @@ def parse_hex_file(path: Path, failures: list[str]) -> tuple[dict[int, str], int
             failures.append(f"[hex] line {lineno}: malformed line {line!r}")
             continue
         cp_text, hex_text = line.split(":")
+        cp_token = cp_text.strip()
+        if not cp_token or not cp_token.isascii() or \
+                any(c not in "0123456789abcdefABCDEF" for c in cp_token):
+            failures.append(
+                f"[hex] line {lineno}: bad codepoint {cp_text!r} in {line!r}"
+            )
+            continue
         try:
-            cp = int(cp_text.strip(), 16)
+            cp = int(cp_token, 16)
         except ValueError:
             failures.append(
                 f"[hex] line {lineno}: bad codepoint {cp_text!r} in {line!r}"
