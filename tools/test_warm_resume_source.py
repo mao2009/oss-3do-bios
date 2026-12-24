@@ -68,6 +68,15 @@ def require_count(name, lines, needle, minimum):
         FAILURES.append(f"{name}: {needle} appears {count} times, "
                         f"expected at least {minimum}")
 
+def require_adjacent(name, lines, first, second, minimum=1):
+    n = 0
+    for i in range(len(lines) - 1):
+        if lines[i] == first and lines[i + 1] == second:
+            n += 1
+    if n < minimum:
+        FAILURES.append(f"{name}: adjacent pair {first!r} -> {second!r} "
+                        f"occurs {n} times, expected at least {minimum}")
+
 
 def main():
     raw = START_S.read_text(encoding="utf-8").splitlines()
@@ -143,6 +152,8 @@ def main():
     require_count("resume: reset gating present", resume, "cmp r3, #0", 1)
     require_count("resume: reset gating branch", resume, "beq 2f", 1)
     require_count("resume: pop return", resume, "pop {r0}", 1)
+    require_adjacent("resume: reset gating cmp->beq", resume, "cmp r3, #0", "beq 2f", 1)
+    require_adjacent("resume: beq->pop return ordering", resume, "beq 2f", "pop {r0}", 1)
     require_sequence("resume: clear one-shot", resume,
                      ["ldr r1, =0x44", "mov r2, #0", "str r2, [r1]",
                       "str r2, [r1, #4]", "mov pc, r0"])
