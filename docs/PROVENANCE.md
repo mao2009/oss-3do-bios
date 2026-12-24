@@ -39,6 +39,40 @@ never embedded in the ROM.
 The logo asset is shared with oss-pce-cd-bios (MIT, original Owner-provided
 branding); see `SPLASH.md`.
 
+## Fonts
+
+The standard Kanji ROM font is **Shinonome Gothic 16** (東雲ゴシック16,
+family "Shinonome 16dot"), version 0.9.11p1, from the Electronic Font
+Open Laboratory (`/efont/`); original design by Yasuyuki Furukawa (2000).
+Official source:
+<http://openlab.jp/efont/dist/shinonome/shinonome-0.9.11p1.tar.bz2>
+(SHA-256 `95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f`).
+The three BDF files used are `bdf/shnmk16.bdf` (full JIS X 0208),
+`bdf/shnm8x16a.bdf` (half-width, ISO-8859-1) and `bdf/shnm8x16r.bdf`
+(half-width, JIS X 0201).
+
+Derivation: Shinonome Gothic 16 reuses 107 symbol glyphs from the
+X11-standard `jiskan16` font (listed in the archive's `AUTHORS`; noted in
+the BDF header). All other glyphs are original Shinonome designs. A
+Mincho variant with the same coverage exists but is not adopted.
+
+Licence: the in-archive `LICENSE` (2001, Electronic Font Open Laboratory)
+places all font data, documentation and scripts in the Public Domain.
+Because copyright cannot legally be abandoned under Japanese law, the
+authors declare they will not exercise their rights, making the grant
+effectively/substantively Public Domain: free modification, format
+conversion, embedding and redistribution, entirely without warranty.
+The glyphs retain these original terms and are **not** relicensed as
+MIT. The builder and converter code in this project is MIT, which does
+not change the glyph terms. The Japanese licence text is quoted verbatim
+in `THIRD_PARTY.md`, which also carries the full licence composition
+table. The derivation from Unifont (SIL OFL 1.1, upstream GPL conditions)
+is unchanged for the experimental Unifont path; see `KANJI.md`.
+
+Font originals and generated ROMs are not committed to this repository;
+they are downloaded and built locally under `build/kanji-font/`
+(see the reproducible procedure in `KANJI.md`).
+
 ## Open questions
 
 * The 3DO name and its compatibility implications are an Owner/legal

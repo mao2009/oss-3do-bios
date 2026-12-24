@@ -15,6 +15,96 @@ const CHUNK_START: usize = 0x84;
 const CHUNK_SIZE: u32 = 0x000E1E7F;
 const COPYRIGHT_OFFSET: usize = 0xE1E44;
 
+const UNIFONT_COPYRIGHT: &[u8] = b"Kanji ROM generated from Unifont (SIL OFL 1.1)";
+const SHINONOME_COPYRIGHT: &[u8] = b"Kanji ROM generated from Shinonome 16 (Public Domain)";
+
+/// Provenance of the generated ROM, selected explicitly via `--source`.
+/// There is no auto-detection from the input contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Source {
+    #[default]
+    Unifont,
+    Shinonome,
+}
+
+impl Source {
+    fn from_name(name: &str) -> Option<Source> {
+        match name {
+            "unifont" => Some(Source::Unifont),
+            "shinonome" => Some(Source::Shinonome),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Source::Unifont => "unifont",
+            Source::Shinonome => "shinonome",
+        }
+    }
+
+    fn copyright(self) -> &'static [u8] {
+        match self {
+            Source::Unifont => UNIFONT_COPYRIGHT,
+            Source::Shinonome => SHINONOME_COPYRIGHT,
+        }
+    }
+}
+
+/// `None` (no flag) selects the default Unifont provenance, preserving
+/// the historical output bytes.
+fn select_source(name: Option<&str>) -> Option<Source> {
+    match name {
+        None => Some(Source::default()),
+        Some(name) => Source::from_name(name),
+    }
+}
+
+/// The copyright string must leave room for its NUL terminator inside
+/// the fixed-size chunk: `COPYRIGHT_OFFSET + len <= CHUNK_SIZE - 1`.
+fn validate_copyright(copyright: &[u8]) -> Result<(), &'static str> {
+    if COPYRIGHT_OFFSET + copyright.len() < CHUNK_SIZE as usize {
+        Ok(())
+    } else {
+        Err("copyright string does not fit in chunk")
+    }
+}
+
+/// Parse full argv (including program name at index 0).
+///
+/// Returns `(input, output, source)`. On any usage error (wrong
+/// positional count, unknown flag, unknown/missing `--source` value)
+/// returns `Err(2)`. `--source` may appear before, between, or after
+/// the two positionals, in `--source <name>` or `--source=<name>` form.
+fn parse_args(args: &[String]) -> Result<(String, String, Source), i32> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut requested: Option<&str> = None;
+    let mut iter = args.iter().skip(1).peekable();
+    while let Some(arg) = iter.next() {
+        if arg == "--source" {
+            if requested.is_some() {
+                return Err(2);
+            }
+            let value = iter.next().ok_or(2)?;
+            requested = Some(value.as_str());
+        } else if let Some(value) = arg.strip_prefix("--source=") {
+            if value.is_empty() || requested.is_some() {
+                return Err(2);
+            }
+            requested = Some(value);
+        } else if arg.starts_with('-') && arg.len() > 1 {
+            return Err(2);
+        } else {
+            positionals.push(arg.clone());
+        }
+    }
+    let source = select_source(requested).ok_or(2)?;
+    if positionals.len() != 2 {
+        return Err(2);
+    }
+    Ok((positionals[0].clone(), positionals[1].clone(), source))
+}
+
 fn parse_unifont_hex(path: &str) -> BTreeMap<u32, Vec<u8>> {
     let text = fs::read_to_string(path).unwrap_or_else(|e| {
         eprintln!("failed to read font hex: {e}");
@@ -255,11 +345,26 @@ fn reject_no_stored_glyphs(included: usize) -> Result<(), &'static str> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!("usage: {} <unifont.hex> <output.bin>", args[0]);
-        process::exit(2);
+    let (input_path, output_path, source) = match parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(code) => {
+            let prog = args
+                .first()
+                .map(String::as_str)
+                .unwrap_or("kanji-rom-builder");
+            eprintln!(
+                "usage: {} <unifont.hex> <output.bin> [--source unifont|shinonome]",
+                prog
+            );
+            process::exit(code);
+        }
+    };
+    let copyright = source.copyright();
+    if let Err(e) = validate_copyright(copyright) {
+        eprintln!("error: {e}");
+        process::exit(1);
     }
-    let font = parse_unifont_hex(&args[1]);
+    let font = parse_unifont_hex(&input_path);
     if let Err(e) = reject_empty_font(font.len()) {
         eprintln!("error: {e}");
         process::exit(1);
@@ -357,14 +462,15 @@ fn main() {
         process::exit(1);
     }
 
-    // Copyright string
-    let copyright = b"Kanji ROM generated from Unifont (SIL OFL 1.1)";
+    // Copyright string (guard already checked before any output).
     let cstart = CHUNK_START + COPYRIGHT_OFFSET;
     if cstart + copyright.len() <= ROM_SIZE {
         rom[cstart..cstart + copyright.len()].copy_from_slice(copyright);
+        // ROM is zero-initialised; write the terminator explicitly.
+        rom[cstart + copyright.len()] = 0;
     }
 
-    fs::write(&args[2], &rom).unwrap_or_else(|e| {
+    fs::write(&output_path, &rom).unwrap_or_else(|e| {
         eprintln!("failed to write rom: {e}");
         process::exit(1);
     });
@@ -372,12 +478,14 @@ fn main() {
     // SHA-256 via sha256sum
     use std::process::Command;
     let sha = Command::new("sha256sum")
-        .arg(&args[2])
+        .arg(&output_path)
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .unwrap_or_default();
-    println!("wrote {} bytes to {}", rom.len(), args[2]);
+    println!("wrote {} bytes to {}", rom.len(), output_path);
+    println!("source: {}", source.name());
+    println!("copyright: {} bytes", copyright.len());
     println!("included glyphs: {}", included);
     println!("missing glyphs: {}", missing);
     println!("sha256: {}", sha.trim());
@@ -598,5 +706,163 @@ mod tests {
         let g2 = vec![0u8; 32];
         let c2 = onebpp_to_4bpp(&g2, 16);
         assert_eq!(c2.len(), 128);
+    }
+    #[test]
+    fn unifont_copyright_exact_bytes() {
+        assert_eq!(
+            Source::Unifont.copyright(),
+            b"Kanji ROM generated from Unifont (SIL OFL 1.1)"
+        );
+        assert_eq!(UNIFONT_COPYRIGHT.len(), 46);
+    }
+    #[test]
+    fn shinonome_copyright_exact_bytes() {
+        assert_eq!(
+            Source::Shinonome.copyright(),
+            b"Kanji ROM generated from Shinonome 16 (Public Domain)"
+        );
+        assert_eq!(SHINONOME_COPYRIGHT.len(), 53);
+    }
+    #[test]
+    fn copyright_strings_fit_chunk_with_terminator() {
+        // Available bytes from copyright start to chunk end, incl. NUL.
+        assert_eq!(CHUNK_SIZE as usize - COPYRIGHT_OFFSET, 59);
+        for copyright in [UNIFONT_COPYRIGHT, SHINONOME_COPYRIGHT] {
+            assert!(
+                COPYRIGHT_OFFSET + copyright.len() < CHUNK_SIZE as usize,
+                "copyright must fit with terminator"
+            );
+            assert!(copyright.len() < CHUNK_SIZE as usize - COPYRIGHT_OFFSET);
+            assert!(validate_copyright(copyright).is_ok());
+        }
+        // Guard boundary: 58 bytes fit (leaving room for NUL), 59 do not.
+        assert!(validate_copyright(&[0u8; 58]).is_ok());
+        assert!(validate_copyright(&[0u8; 59]).is_err());
+    }
+    #[test]
+    fn source_selector() {
+        assert_eq!(select_source(None), Some(Source::Unifont));
+        assert_eq!(select_source(Some("unifont")), Some(Source::Unifont));
+        assert_eq!(select_source(Some("shinonome")), Some(Source::Shinonome));
+        assert_eq!(Source::from_name("unifont"), Some(Source::Unifont));
+        assert_eq!(Source::from_name("shinonome"), Some(Source::Shinonome));
+        assert_eq!(select_source(Some("bogus")), None);
+        assert_eq!(Source::from_name(""), None);
+        assert_eq!(Source::from_name("Shinonome"), None);
+        assert_eq!(Source::default(), Source::Unifont);
+        assert_eq!(Source::Unifont.name(), "unifont");
+        assert_eq!(Source::Shinonome.name(), "shinonome");
+    }
+    fn argv(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+    #[test]
+    fn parser_flag_positions_and_forms() {
+        // No flag: default Unifont (backward compatible invocation).
+        assert_eq!(
+            parse_args(&argv(&["prog", "in.hex", "out.bin"])),
+            Ok(("in.hex".to_string(), "out.bin".to_string(), Source::Unifont))
+        );
+        // --source <name> before, between, and after the positionals.
+        for args in [
+            argv(&["prog", "--source", "shinonome", "in.hex", "out.bin"]),
+            argv(&["prog", "in.hex", "--source", "shinonome", "out.bin"]),
+            argv(&["prog", "in.hex", "out.bin", "--source", "shinonome"]),
+            argv(&["prog", "--source=shinonome", "in.hex", "out.bin"]),
+            argv(&["prog", "in.hex", "--source=shinonome", "out.bin"]),
+            argv(&["prog", "in.hex", "out.bin", "--source=shinonome"]),
+        ] {
+            assert_eq!(
+                parse_args(&args),
+                Ok((
+                    "in.hex".to_string(),
+                    "out.bin".to_string(),
+                    Source::Shinonome
+                )),
+                "args: {args:?}"
+            );
+        }
+        // Explicit unifont, both forms.
+        assert_eq!(
+            parse_args(&argv(&["prog", "in.hex", "out.bin", "--source", "unifont"])),
+            Ok(("in.hex".to_string(), "out.bin".to_string(), Source::Unifont))
+        );
+        assert_eq!(
+            parse_args(&argv(&["prog", "--source=unifont", "in.hex", "out.bin"])),
+            Ok(("in.hex".to_string(), "out.bin".to_string(), Source::Unifont))
+        );
+    }
+    #[test]
+    fn parser_rejects_bad_invocations() {
+        // Unknown flag (long and short forms).
+        assert_eq!(
+            parse_args(&argv(&["prog", "--bogus", "in.hex", "out.bin"])),
+            Err(2)
+        );
+        assert_eq!(
+            parse_args(&argv(&["prog", "in.hex", "out.bin", "--bogus"])),
+            Err(2)
+        );
+        assert_eq!(
+            parse_args(&argv(&["prog", "-x", "in.hex", "out.bin"])),
+            Err(2)
+        );
+        // Unknown source, both forms, and empty =value.
+        assert_eq!(
+            parse_args(&argv(&["prog", "--source", "bogus", "in.hex", "out.bin"])),
+            Err(2)
+        );
+        assert_eq!(
+            parse_args(&argv(&["prog", "--source=bogus", "in.hex", "out.bin"])),
+            Err(2)
+        );
+        assert_eq!(
+            parse_args(&argv(&["prog", "--source=", "in.hex", "out.bin"])),
+            Err(2)
+        );
+        // Duplicated --source (same or conflicting value, either form):
+        // ambiguous provenance must not silently last-win.
+        assert_eq!(
+            parse_args(&argv(&[
+                "prog",
+                "--source",
+                "unifont",
+                "--source",
+                "shinonome",
+                "in.hex",
+                "out.bin"
+            ])),
+            Err(2)
+        );
+        assert_eq!(
+            parse_args(&argv(&[
+                "prog",
+                "--source=shinonome",
+                "in.hex",
+                "out.bin",
+                "--source=shinonome"
+            ])),
+            Err(2)
+        );
+        // Missing --source value.
+        assert_eq!(
+            parse_args(&argv(&["prog", "in.hex", "out.bin", "--source"])),
+            Err(2)
+        );
+        // Extra positional.
+        assert_eq!(
+            parse_args(&argv(&["prog", "in.hex", "out.bin", "extra"])),
+            Err(2)
+        );
+        assert_eq!(
+            parse_args(&argv(&[
+                "prog", "--source", "unifont", "in.hex", "out.bin", "extra"
+            ])),
+            Err(2)
+        );
+        // Too few positionals (incl. the old args.len() < 3 case).
+        assert_eq!(parse_args(&argv(&[])), Err(2));
+        assert_eq!(parse_args(&argv(&["prog"])), Err(2));
+        assert_eq!(parse_args(&argv(&["prog", "in.hex"])), Err(2));
     }
 }

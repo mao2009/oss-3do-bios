@@ -26,6 +26,17 @@ rustc-ice-*.txt
 # Build output
 build/
 
+# Kanji font working files (see docs/KANJI.md). The documented work dir is
+# build/kanji-font/, already ignored via build/ above — that covers the
+# downloaded BDFs, intermediate HEX and the generated ROM. The explicit
+# patterns below only guard against a font tarball/extraction landing at
+# the repo root by mistake. They are deliberately narrow (name-prefix
+# anchored): do NOT add a global *.hex or *.bdf pattern, which could hide
+# tracked fixtures.
+shinonome-*.tar.bz2
+shinonome-*.tar.gz
+shinonome-*/
+
 # Python bytecode
 __pycache__/
 *.py[cod]
