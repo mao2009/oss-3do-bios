@@ -57,6 +57,36 @@ class TransactionalMake(unittest.TestCase):
         self.assertEqual((self.current / "kanji-rom.bin").read_bytes(), rom_before)
         self.assertEqual(self.staging_leftovers(), [])
 
+    def test_parallel_first_publish_race_converges(self) -> None:
+        # Fresh KANJI_DIR: both builders race the first publish of
+        # the same generation; the loser must not nest its temp dir
+        # inside the published generation (review R10-05 follow-up).
+        fresh = Path(self._tmp.name) / "fresh-font"
+        procs = [
+            subprocess.Popen(
+                ["make", "kanji-rom", f"KANJI_DIR={fresh}",
+                 f"SHINONOME_ARCHIVE_LOCAL={ARCHIVE}"],
+                cwd=REPO_ROOT, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True,
+            )
+            for _ in range(2)
+        ]
+        for proc in procs:
+            out, _ = proc.communicate(timeout=900)
+            self.assertEqual(proc.returncode, 0, out)
+        gens = fresh / "generations"
+        stray = [str(p) for p in gens.rglob(".gen.*")]
+        self.assertEqual(stray, [])
+        gen_dirs = [p for p in gens.iterdir() if p.is_dir()]
+        self.assertEqual(len(gen_dirs), 1, [str(p) for p in gens.iterdir()])
+        names = sorted(p.name for p in gen_dirs[0].iterdir())
+        self.assertEqual(
+            names,
+            ["kanji-rom.bin", "shinonome-0.9.11p1.manifest.json", "shinonome.hex"],
+        )
+        rom = (fresh / "current" / "kanji-rom.bin").read_bytes()
+        self.assertEqual(len(rom), 1048576)
+
     def test_parallel_builds_converge(self) -> None:
         procs = [
             subprocess.Popen(

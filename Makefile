@@ -282,7 +282,7 @@ kanji-rom: kanji-font
 	    cp "$$stage/shinonome-0.9.11p1.manifest.json" "$$gtmp/shinonome-0.9.11p1.manifest.json"; \
 	    cp "$$stage/kanji-rom.bin" "$$gtmp/kanji-rom.bin"; \
 	    sync "$$gtmp/shinonome.hex" "$$gtmp/shinonome-0.9.11p1.manifest.json" "$$gtmp/kanji-rom.bin"; \
-	    mv "$$gtmp" "$$gen"; \
+	    mv -T "$$gtmp" "$$gen" || { if [ -d "$$gen" ]; then rm -rf "$$gtmp"; else echo "error: generation publish rename failed" >&2; exit 1; fi; }; \
 	fi; \
 	ln -sfn "generations/$$rom_sha" "$(KANJI_DIR)/.current.tmp.$$$$"; \
 	mv -Tf "$(KANJI_DIR)/.current.tmp.$$$$" "$(KANJI_CURRENT)"; \
