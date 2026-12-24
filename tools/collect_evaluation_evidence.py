@@ -75,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     }
     for tf in sorted(REPO_ROOT.glob("tools/test_kanji_*.py")) + [
         REPO_ROOT / "tools/test_bdf_to_kanji_hex.py",
+        REPO_ROOT / "tools/bdf_to_kanji_hex.py",
+        REPO_ROOT / "tools/verify_kanji_rom.py",
         REPO_ROOT / "tools/collect_evaluation_evidence.py",
         REPO_ROOT / "tools/kanji-rom-builder/src/main.rs",
         REPO_ROOT / "tools/kanji-rom-builder/Cargo.lock",
@@ -89,8 +91,8 @@ def main(argv: list[str] | None = None) -> int:
         ("cargo-fmt-clippy-test", [
             "sh", "-c",
             "cargo fmt --check --manifest-path tools/kanji-rom-builder/Cargo.toml"
-            " && cargo clippy --manifest-path tools/kanji-rom-builder/Cargo.toml -- -D warnings"
-            " && cargo test --manifest-path tools/kanji-rom-builder/Cargo.toml",
+            " && cargo clippy --locked --manifest-path tools/kanji-rom-builder/Cargo.toml -- -D warnings"
+            " && cargo test --locked --manifest-path tools/kanji-rom-builder/Cargo.toml",
         ]),
         ("python-converter-tests", [sys.executable, "tools/test_bdf_to_kanji_hex.py"]),
         ("python-roundtrip-tests", [sys.executable, "tools/test_kanji_rom_roundtrip.py"]),

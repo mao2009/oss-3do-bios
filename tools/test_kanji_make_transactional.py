@@ -24,7 +24,8 @@ ARCHIVE = REPO_ROOT / "build" / "kanji-font" / "shinonome-0.9.11p1.tar.bz2"
 def run_make(kdir: Path, extra: list[str], timeout: int = 600):
     env = dict(os.environ)
     return subprocess.run(
-        ["make", "kanji-rom", f"KANJI_DIR={kdir}", *extra],
+        ["make", "kanji-rom", f"KANJI_DIR={kdir}",
+         f"SHINONOME_ARCHIVE_LOCAL={ARCHIVE}", *extra],
         cwd=REPO_ROOT, capture_output=True, text=True, timeout=timeout, env=env,
     )
 
@@ -59,7 +60,8 @@ class TransactionalMake(unittest.TestCase):
     def test_parallel_builds_converge(self) -> None:
         procs = [
             subprocess.Popen(
-                ["make", "kanji-rom", f"KANJI_DIR={self.kdir}"],
+                ["make", "kanji-rom", f"KANJI_DIR={self.kdir}",
+                 f"SHINONOME_ARCHIVE_LOCAL={ARCHIVE}"],
                 cwd=REPO_ROOT, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True,
             )

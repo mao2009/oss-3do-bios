@@ -49,20 +49,20 @@ void kanji_probe_main(void)
         volatile unsigned char *jfnt = (volatile unsigned char *)page[2];
         unsigned sum = 0;
         unsigned i;
-        page[4] = *(volatile u32 *)(jfnt + 4);
+        page[8] = *(volatile u32 *)(jfnt + 4);
         for (i = 0; i < 128; i++) {
             sum += jfnt[0x5C + i];
         }
-        page[5] = sum;
+        page[9] = sum;
         /* deliberately-known-pattern slot: first half glyph of a
            Shinonome ROM is space (blank); record its byte sum too */
         sum = 0;
         for (i = 0; i < 64; i++) {
             sum += jfnt[0x84 + i];
         }
-        page[6] = sum;
+        page[10] = sum;
     }
-    page[7] = 0xC0FFEE01u; /* probe completed (reserved slot) */
+    page[12] = 0xC0FFEE01u; /* probe completed (reserved slot) */
     for (;;) {
         /* halt in place; emulator stop/timeout ends the run */
     }

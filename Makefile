@@ -223,7 +223,9 @@ kanji-font: | $(KANJI_DIR)
 	    mv "$$tmp" "$(KANJI_ARCHIVE)"; \
 	else \
 	    tmp=$$(mktemp "$(KANJI_DIR)/.archive.XXXXXXXX"); \
-	    if ! curl --fail --silent --show-error --max-time 120 -o "$$tmp" "$(SHINONOME_URL)"; then \
+	    if curl --fail --silent --show-error --max-time 120 -o "$$tmp" "$(SHINONOME_URL)"; then \
+	        :; \
+	    else \
 	        rc=$$?; \
 	        if [ -n "$(SHINONOME_URL_HTTPS)" ] && curl --fail --silent --show-error --max-time 120 -o "$$tmp" "$(SHINONOME_URL_HTTPS)"; then \
 	            echo "warning: primary DOWNLOAD failed (curl exit $$rc); HTTPS mirror used" >&2; \
@@ -273,11 +275,15 @@ kanji-rom: kanji-font
 	    --hex "$$stage/shinonome.hex" --rom "$$stage/kanji-rom.bin"; \
 	rom_sha=$$(sha256sum "$$stage/kanji-rom.bin" | awk '{print $$1}'); \
 	gen="$(KANJI_GENERATIONS)/$$rom_sha"; \
-	mkdir -p "$$gen"; \
-	for f in shinonome.hex shinonome-0.9.11p1.manifest.json kanji-rom.bin; do \
-	    cp "$$stage/$$f" "$$gen/.$$f.tmp.$$$$"; \
-	    mv "$$gen/.$$f.tmp.$$$$" "$$gen/$$f"; \
-	done; \
+	mkdir -p "$(KANJI_GENERATIONS)"; \
+	if [ ! -d "$$gen" ]; then \
+	    gtmp=$$(mktemp -d "$(KANJI_GENERATIONS)/.gen.XXXXXXXX"); \
+	    cp "$$stage/shinonome.hex" "$$gtmp/shinonome.hex"; \
+	    cp "$$stage/shinonome-0.9.11p1.manifest.json" "$$gtmp/shinonome-0.9.11p1.manifest.json"; \
+	    cp "$$stage/kanji-rom.bin" "$$gtmp/kanji-rom.bin"; \
+	    sync "$$gtmp/shinonome.hex" "$$gtmp/shinonome-0.9.11p1.manifest.json" "$$gtmp/kanji-rom.bin"; \
+	    mv "$$gtmp" "$$gen"; \
+	fi; \
 	ln -sfn "generations/$$rom_sha" "$(KANJI_DIR)/.current.tmp.$$$$"; \
 	mv -Tf "$(KANJI_DIR)/.current.tmp.$$$$" "$(KANJI_CURRENT)"; \
 	echo "kanji-rom: published generation $$rom_sha via $(KANJI_CURRENT)"; \
