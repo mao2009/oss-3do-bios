@@ -24,7 +24,9 @@ def bcd(value):
 
 class MakeDiscTests(unittest.TestCase):
     def setUp(self):
-        self.probe = Path(tempfile.mkdtemp(prefix="hb-disc-test-")) / "probe.bin"
+        self._tmp = tempfile.TemporaryDirectory(prefix="hb-disc-test-")
+        self.addCleanup(self._tmp.cleanup)
+        self.probe = Path(self._tmp.name) / "probe.bin"
         self.probe.write_bytes(bytes([0xEA, 0x00, 0x00, 0x3E]) * 16)
 
     def test_cue2352_sync_bcd_msf_and_scope(self):
