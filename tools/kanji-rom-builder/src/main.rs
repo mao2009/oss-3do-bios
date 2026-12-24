@@ -186,10 +186,12 @@ fn sjis_decode(high: u8, low: u8) -> Option<char> {
 }
 
 fn write_jfnt_header(rom: &mut [u8]) {
-    // JFNT chunk header at 0x84. Field offsets/values are the approved
-    // functional specification (chunk-relative, big-endian u32 words):
-    // chunk_size covers header + bitmaps + copyright string + terminator,
-    // and offsetCopyright points at the copyright string inside the chunk.
+    // JFNT chunk header at 0x84. Field offsets/values follow the
+    // experimental compatibility layout used by this generator
+    // (chunk-relative, big-endian u32 words); this layout is not an
+    // Owner-approved specification. chunk_size covers header +
+    // bitmaps + copyright string + terminator, and offsetCopyright
+    // points at the copyright string inside the chunk.
     let magic = b"JFNT";
     rom[CHUNK_START..CHUNK_START + 4].copy_from_slice(magic);
     let fields: [(usize, u32); 28] = [
@@ -218,7 +220,7 @@ fn write_jfnt_header(rom: &mut [u8]) {
         (0x5C, 0x2844),                  // offsetZbitmap (chunk-relative)
         (0x60, COPYRIGHT_OFFSET as u32), // offsetCopyright (chunk-relative)
         (0x64, 0),                       // offsetTypeFaceName
-        (0x68, 0x07C90C0A),              // revision (spec value; semantics unknown)
+        (0x68, 0x07C90C0A),              // revision (provisional value; semantics unconfirmed)
         (0x6C, 0),                       // compression
         (0x70, 0),                       // charCode
     ];
@@ -231,6 +233,26 @@ fn write_u32_be(rom: &mut [u8], off: usize, val: u32) {
     rom[off..off + 4].copy_from_slice(&val.to_be_bytes());
 }
 
+/// Reject input from which no glyph could be parsed at all.
+fn reject_empty_font(parsed: usize) -> Result<(), &'static str> {
+    if parsed == 0 {
+        Err("no valid glyphs parsed from input font")
+    } else {
+        Ok(())
+    }
+}
+
+/// Reject input whose parsed glyphs could not be stored in the ROM
+/// at all (e.g. only unusable codepoints or wrong glyph sizes).
+/// Partial fonts with at least one stored glyph remain accepted.
+fn reject_no_stored_glyphs(included: usize) -> Result<(), &'static str> {
+    if included == 0 {
+        Err("no glyphs could be stored from input font")
+    } else {
+        Ok(())
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
@@ -238,6 +260,10 @@ fn main() {
         process::exit(2);
     }
     let font = parse_unifont_hex(&args[1]);
+    if let Err(e) = reject_empty_font(font.len()) {
+        eprintln!("error: {e}");
+        process::exit(1);
+    }
     eprintln!("loaded {} glyphs from font", font.len());
 
     let mut rom = vec![0u8; ROM_SIZE];
@@ -324,6 +350,11 @@ fn main() {
                 missing += 1;
             }
         }
+    }
+
+    if let Err(e) = reject_no_stored_glyphs(included) {
+        eprintln!("error: {e}");
+        process::exit(1);
     }
 
     // Copyright string
@@ -445,6 +476,53 @@ mod tests {
         assert!(map.is_empty());
     }
     #[test]
+    fn empty_input_rejected() {
+        let mut path = std::env::temp_dir();
+        path.push("kanji-builder-empty-test.hex");
+        std::fs::write(&path, "").unwrap();
+        let map = parse_unifont_hex(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(map.is_empty());
+        assert!(reject_empty_font(map.len()).is_err());
+    }
+    #[test]
+    fn all_invalid_input_rejected() {
+        let mut path = std::env::temp_dir();
+        path.push("kanji-builder-allinvalid-test.hex");
+        std::fs::write(&path, "# comment\nnot-a-glyph\nZZZZ:00\n0041:xyz\n").unwrap();
+        let map = parse_unifont_hex(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert!(map.is_empty());
+        assert!(reject_empty_font(map.len()).is_err());
+    }
+    #[test]
+    fn no_storable_glyph_rejected() {
+        assert!(reject_no_stored_glyphs(0).is_err());
+        assert!(reject_no_stored_glyphs(1).is_ok());
+        // A parsed glyph of the wrong size for its slot is not storable.
+        let mut path = std::env::temp_dir();
+        path.push("kanji-builder-wrongsize-test.hex");
+        std::fs::write(&path, format!("0041:{}\n", "00".repeat(32))).unwrap();
+        let map = parse_unifont_hex(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(map.len(), 1);
+        assert!(reject_empty_font(map.len()).is_ok());
+        assert!(half_glyph_to_4bpp(&map[&0x41]).is_none());
+    }
+    #[test]
+    fn partial_font_accepted() {
+        // Invalid lines are skipped; one storable glyph is enough.
+        let mut path = std::env::temp_dir();
+        path.push("kanji-builder-partial-test.hex");
+        std::fs::write(&path, format!("garbage\n0041:{}\n", "00".repeat(16))).unwrap();
+        let map = parse_unifont_hex(path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(map.len(), 1);
+        assert!(reject_empty_font(map.len()).is_ok());
+        assert!(half_glyph_to_4bpp(&map[&0x41]).is_some());
+        assert!(reject_no_stored_glyphs(1).is_ok());
+    }
+    #[test]
     fn glyph_length_exactness() {
         assert!(half_glyph_to_4bpp(&vec![0u8; 16]).is_some());
         assert!(half_glyph_to_4bpp(&vec![0u8; 32]).is_none());
@@ -462,7 +540,7 @@ mod tests {
         // Bitmaps end exactly where the copyright string begins.
         assert_eq!(full_end - CHUNK_START, COPYRIGHT_OFFSET);
         assert_eq!(CHUNK_START + COPYRIGHT_OFFSET, 0xE1EC8);
-        // Spec chunk_size additionally covers the copyright string and its
+        // In this layout, chunk_size additionally covers the copyright string and its
         // terminator, so the copyright lies inside the chunk.
         assert_eq!(CHUNK_SIZE, 0xE1E7F);
         assert!(CHUNK_START + CHUNK_SIZE as usize > 0xE1EC8);
@@ -470,9 +548,10 @@ mod tests {
         assert!(full_end <= ROM_SIZE);
     }
     #[test]
-    fn jfnt_header_matches_spec_offsets() {
-        // Expected offsets/values are the approved functional-spec literals,
-        // written out here independently of the generator's own constants.
+    fn jfnt_header_matches_layout_offsets() {
+        // Expected offsets/values are literals of the experimental
+        // compatibility layout, written out here independently of the
+        // generator's own constants.
         fn u32be(rom: &[u8], off: usize) -> u32 {
             u32::from_be_bytes([rom[off], rom[off + 1], rom[off + 2], rom[off + 3]])
         }
@@ -502,7 +581,7 @@ mod tests {
             (0x5C, 0x2844),     // offsetZbitmap (chunk-relative)
             (0x60, 0xE1E44),    // offsetCopyright (chunk-relative)
             (0x64, 0),          // offsetTypeFaceName
-            (0x68, 0x07C90C0A), // revision (spec value, semantics unknown)
+            (0x68, 0x07C90C0A), // revision (provisional value; semantics unconfirmed)
             (0x6C, 0),          // compression
             (0x70, 0),          // charCode
             (0x48, 0),          // offsetHcodetbl (sampled zero fields)
