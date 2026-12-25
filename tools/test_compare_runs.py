@@ -185,6 +185,18 @@ class CompareRunsTest(unittest.TestCase):
             result = compare_runs.compare_runs(str(m), str(m))
             self.assertEqual(result["milestones_left"], [])
 
+    def test_trailing_separator_path_redacted(self):
+        s = compare_runs.extract_summary({
+            "title_path": "/tmp/private/title/",
+            "bios_path": "/var/private/bios.bin/",
+            "status": "ok",
+        })
+        self.assertEqual(s["title"], "title")
+        self.assertEqual(s["bios_filename"], "bios.bin")
+        blob = json.dumps(s)
+        self.assertNotIn("/tmp/", blob)
+        self.assertNotIn("/var/", blob)
+
 
 if __name__ == "__main__":
     unittest.main()

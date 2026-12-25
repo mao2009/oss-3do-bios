@@ -298,6 +298,7 @@ static void test_kernel_aif(void)
     h[0xC0] = 0;
     check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
           "first-byte-zero AIF kernel name accepted");
+    memset(h + 0xC0, 0, 32);
     memcpy(h + 0xC0, "Test", 4);
 
     put_be32(h + 4, 0x10000000u);

@@ -38,9 +38,16 @@ def _basename(value: Any) -> str | None:
     value = value.strip()
     if not value:
         return value
-    # Strip both POSIX and Windows-style path separators.
-    value = value.replace("\\", "/")
-    return os.path.basename(value) or value
+    # Strip both POSIX and Windows-style path separators, including
+    # trailing separators (basename of a trailing-separator path is "").
+    value = value.replace("\\", "/").rstrip("/")
+    base = os.path.basename(value)
+    if base:
+        return base
+    # Root-only or all-separator input: never fall back to the raw value,
+    # which may be an absolute path.
+    parts = [p for p in value.split("/") if p]
+    return parts[-1] if parts else ""
 
 
 def _resolve_input(arg: str) -> tuple[str, str | None]:
