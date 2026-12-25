@@ -4,13 +4,24 @@
 accidental personal-data leaks before public release. It is a safety control, not
 a proof that no sensitive data exists.
 
+## Required vs optional scans (Owner ruling, Round 21)
+
+- **Required:** the `general` scan (`make test-privacy`, part of `make test`/CI),
+  plus reasonable review of the change/history for obvious personal data,
+  API keys, tokens, passwords, or other secrets before publication. If such a
+  contamination is actually found, publication/merge stops as usual.
+- **Optional (add-on checks):** `strict` mode, `release` mode, and any
+  Owner-managed denylist/metadata supply. Not running them is recorded as
+  `NOT_RUN` — never reported as a PASS — and must not block merge or release.
+  Their fail-closed behavior when invoked is unchanged.
+
 ## Modes
 
 | Mode | Purpose | Denylist | Metadata | Artifacts |
 |---|---|---|---|---|
 | `general` | Fast public/CI-safe scan | optional (if env set and valid) | not required | not used |
 | `strict` | Owner pre-publication scan | required | required unless `--metadata-not-applicable` | not used |
-| `release` | Owner release gate | required | required unless `--metadata-not-applicable` | required manifest |
+| `release` | Optional owner release check | required | required unless `--metadata-not-applicable` | required manifest |
 
 Default mode is `general` (`make test-privacy` remains backwards compatible).
 
