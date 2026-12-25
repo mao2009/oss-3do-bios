@@ -286,6 +286,20 @@ static void test_kernel_aif(void)
           "empty AIF kernel name accepted");
     memcpy(h + 0xC0, "Test", 4);
 
+    /* Characterization: the 32-byte AIF name is not used for boot. */
+    memset(h + 0xC0, 'A', 32);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "max-length non-NUL-terminated AIF kernel name accepted");
+    for (i = 0; i < 32; i++)
+        h[0xC0 + i] = (uint8_t)(0x80u + i);
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "non-ASCII AIF kernel name accepted");
+    memset(h + 0xC0, 'X', 32);
+    h[0xC0] = 0;
+    check(loader_validate_kernel(k, &set, DRAM_SIZE) == 0,
+          "first-byte-zero AIF kernel name accepted");
+    memcpy(h + 0xC0, "Test", 4);
+
     put_be32(h + 4, 0x10000000u);
     check(loader_validate_kernel(k, &set, DRAM_SIZE) == -1,
           "non-branch AIF word rejected");
