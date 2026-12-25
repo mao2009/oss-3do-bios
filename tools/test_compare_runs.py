@@ -89,7 +89,8 @@ class CompareRunsTest(unittest.TestCase):
             self.assertEqual(result["left"]["bios_filename"], "ossbios.bin")
             self.assertEqual(result["left"]["bios_name"], "ossbios.bin")
             self.assertEqual(result["right"]["bios_name"], "ossbios.bin")
-            self.assertTrue(result["same_bios"])
+            self.assertTrue(result["same_bios_basename"])
+            self.assertNotIn("same_bios", result)
 
             # Diff contains differing fields.
             self.assertIn("status", result["diff"])
@@ -109,7 +110,7 @@ class CompareRunsTest(unittest.TestCase):
                 "kernel: header valid",
                 "kernel: header valid again",
                 "handoff now",
-                "boot failed later? no",  # contains marker text
+                "boot failed: kernel AIF validation",
             ])
 
             result = compare_runs.compare_runs(str(run / "metrics.json"),
@@ -126,7 +127,8 @@ class CompareRunsTest(unittest.TestCase):
             counts = {m["marker"]: m["count"] for m in milestones}
             self.assertEqual(counts["kernel: header valid"], 2)
             self.assertEqual(counts["handoff"], 1)
-            self.assertTrue(result["both_header_valid"])
+            self.assertTrue(result["both_header_valid_marker"])
+            self.assertNotIn("both_header_valid", result)
 
     def test_missing_log_graceful(self):
         with tempfile.TemporaryDirectory() as td:
@@ -139,17 +141,30 @@ class CompareRunsTest(unittest.TestCase):
             result = compare_runs.compare_runs(str(run), str(run))
             self.assertEqual(result["milestones_left"], [])
             self.assertEqual(result["milestones_right"], [])
-            self.assertFalse(result["both_header_valid"])
+            self.assertFalse(result["both_header_valid_marker"])
+            self.assertEqual(result["log_status_left"], "absent")
+            self.assertEqual(result["log_status_right"], "absent")
 
     def test_bad_input_exit_code(self):
         with tempfile.TemporaryDirectory() as td:
-            missing = str(Path(td) / "nope")
+            missing = str(Path(td) / "nope-missing-path")
             proc = subprocess.run(
                 [sys.executable, str(TOOLS / "compare_runs.py"), missing, missing],
                 capture_output=True, text=True)
             self.assertEqual(proc.returncode, 2)
-            self.assertIn("compare_runs:", proc.stderr)
-            self.assertNotEqual(proc.stderr.strip(), "")
+            self.assertIn("compare_runs: input not found", proc.stderr)
+            self.assertNotIn(missing, proc.stderr)
+            self.assertNotIn("nope-missing-path", proc.stderr)
+
+            bad = Path(td) / "bad.json"
+            bad.write_text("{not json", encoding="utf-8")
+            proc2 = subprocess.run(
+                [sys.executable, str(TOOLS / "compare_runs.py"), str(bad), str(bad)],
+                capture_output=True, text=True)
+            self.assertEqual(proc2.returncode, 2)
+            self.assertIn("compare_runs: invalid JSON input", proc2.stderr)
+            self.assertNotIn(str(bad), proc2.stderr)
+            self.assertNotIn("bad.json", proc2.stderr)
 
     def test_dir_with_metrics_json_layout(self):
         with tempfile.TemporaryDirectory() as td:
@@ -196,6 +211,128 @@ class CompareRunsTest(unittest.TestCase):
         blob = json.dumps(s)
         self.assertNotIn("/tmp/", blob)
         self.assertNotIn("/var/", blob)
+
+    def test_same_bios_basename_different_dirs(self):
+        with tempfile.TemporaryDirectory() as td:
+            left = Path(td) / "left" / "out"
+            right = Path(td) / "right" / "out"
+            _write_json(left / "metrics.json", {
+                "bios_filename": "/one/place/ossbios.bin",
+                "status": "ok",
+            })
+            _write_json(right / "metrics.json", {
+                "bios_filename": "/another/place/ossbios.bin",
+                "status": "ok",
+            })
+            result = compare_runs.compare_runs(str(Path(td) / "left"),
+                                               str(Path(td) / "right"))
+            self.assertTrue(result["same_bios_basename"])
+            self.assertNotIn("same_bios", result)
+
+            _write_json(right / "metrics.json", {
+                "bios_filename": "/another/place/other.bin",
+                "status": "ok",
+            })
+            result2 = compare_runs.compare_runs(str(Path(td) / "left"),
+                                                str(Path(td) / "right"))
+            self.assertFalse(result2["same_bios_basename"])
+            self.assertNotIn("same_bios", result2)
+
+    def test_marker_false_positives_and_real_formats(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = Path(td) / "run"
+            _write_json(run / "metrics.json", {"status": "ok"})
+            _write_log(run / "run.log", [
+                "kernel: header validation failed",
+                "no handoff performed",
+                "boot failed later? no",
+            ])
+            result = compare_runs.compare_runs(str(run / "metrics.json"),
+                                               str(run / "metrics.json"))
+            self.assertEqual(result["milestones_left"], [])
+            self.assertEqual(result["milestones_right"], [])
+
+            _write_log(run / "run.log", [
+                "[Opera]: loaded BIOS ROM - oss-3do-bios.bin",
+                "kernel: header valid",
+                "handoff",
+                "boot failed: kernel AIF validation",
+            ])
+            result2 = compare_runs.compare_runs(str(run / "metrics.json"),
+                                                str(run / "metrics.json"))
+            names = [m["marker"] for m in result2["milestones_left"]]
+            self.assertEqual(names, [
+                "loaded BIOS ROM",
+                "oss-3do-bios",
+                "kernel: header valid",
+                "handoff",
+                "boot failed",
+            ])
+
+    def test_log_status_states(self):
+        with tempfile.TemporaryDirectory() as td:
+            # absent: None path
+            lines, state = compare_runs._read_log(None)
+            self.assertEqual(state, "absent")
+            self.assertEqual(lines, [])
+            self.assertEqual(compare_runs._scan_milestones(lines), [])
+
+            # absent: missing file
+            missing = str(Path(td) / "no-such-run.log")
+            lines2, state2 = compare_runs._read_log(missing)
+            self.assertEqual(state2, "absent")
+            self.assertEqual(lines2, [])
+
+            # present: readable file (even with zero markers)
+            p = Path(td) / "run.log"
+            p.write_text("nothing interesting here\n", encoding="utf-8")
+            lines3, state3 = compare_runs._read_log(str(p))
+            self.assertEqual(state3, "present")
+            self.assertEqual(compare_runs._scan_milestones(lines3), [])
+
+            # unreadable: directory path (open raises OSError/IsADirectoryError)
+            dir_path = str(Path(td))
+            lines4, state4 = compare_runs._read_log(dir_path)
+            self.assertEqual(state4, "unreadable")
+            self.assertEqual(lines4, [])
+            self.assertEqual(compare_runs._scan_milestones(lines4), [])
+
+    def test_synthetic_real_shape_validation(self):
+        s = compare_runs.extract_summary({
+            "status": "ok",
+            "exit_code": 7,
+            "frames_run": 123,
+            "video_frames": 120,
+            "audio_frames": 9999,
+            "last_width": 640,
+            "last_height": 480,
+            "log_counts": {"debug": 1, "info": 2, "warn": 3, "error": 4},
+            "input_events": [
+                {"spec": "100F+12F=RIGHT", "button": "RIGHT",
+                 "start_frame": 100, "end_frame": 112, "triggered": True},
+                {"spec": "200F+12F=A", "button": "A",
+                 "start_frame": 200, "end_frame": 212, "triggered": False},
+            ],
+            "bios_filename": "/tmp/bios/oss-3do-bios.bin",
+            "bios_name": "OSS 3DO BIOS (open source)",
+            "title_path": "/tmp/discs/Game.iso",
+        })
+        self.assertEqual(s["status"], "ok")
+        self.assertEqual(s["exit_code"], 7)
+        self.assertEqual(s["frames_run"], 123)
+        self.assertEqual(s["video_frames"], 120)
+        self.assertEqual(s["audio_frames"], 9999)
+        self.assertEqual(s["last_width"], 640)
+        self.assertEqual(s["last_height"], 480)
+        self.assertEqual(s["log_counts"], {"debug": 1, "info": 2, "warn": 3, "error": 4})
+        self.assertEqual(s["input_events"], [
+            {"button": "RIGHT", "start_frame": 100, "end_frame": 112, "triggered": True},
+            {"button": "A", "start_frame": 200, "end_frame": 212, "triggered": False},
+        ])
+        for ev in s["input_events"]:
+            self.assertNotIn("spec", ev)
+        self.assertEqual(s["bios_filename"], "oss-3do-bios.bin")
+        self.assertEqual(s["title"], "Game.iso")
 
 
 if __name__ == "__main__":

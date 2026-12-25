@@ -57,9 +57,13 @@ No candidate above was changed without evidence (none were changed).
 | 9 | Game start | Evidenced: the title screen is a nickname-entry screen (letter wheel). Entering a 3-letter nickname with the confirm button, rotating the wheel to its end/accept glyph (31 RIGHT steps from the initial selection in the harness used), and pressing confirm transitions to the in-game park scene. Small pixel changes earlier reported as menu response were cursor/wheel movement only. |
 | 10 | Gameplay operate/draw | Evidenced: park scene renders and animates while running; START opens the in-game menu (setup/load/continue options). |
 | 11 | Audio during gameplay | Evidenced as signal present: WAV capture during gameplay is non-silent stereo at the harness sample rate. Musical correctness is not claimed. |
-| 12 | Save / reload | Partially evidenced: the per-game NVRAM file content changes after reaching gameplay (hash differs from a title-only run); rebooting with a copied NVRAM work directory reaches gameplay again and preserves the file unchanged. Strict isolation of loaded-state effects from elapsed-time progression was not completed, so full save/load semantics are not claimed. |
+| 12 | Save / reload / disc swap / NVRAM persistence | Manual acceptance: SAVE/LOAD/DISC_SWAP/NVRAM_PERSISTENCE = HUMAN_VERIFIED by Owner (manual operation), PRACTICAL_ACCEPTANCE accepted; this is practical acceptance, not exhaustive guarantee. Automated evidence remains PARTIALLY_VERIFIED (NVRAM hash change observed; reload-to-gameplay observed; strict isolation incomplete). |
 
-NTSC and PAL1 both reach the gameplay scene on the fixed BIOS (PAL1 renders at its native taller resolution). JP control reaches its game scene. Gameplay beyond the opening park/menu interaction (long-term play, disc swap) is not claimed.
+NTSC and PAL1 both reach the gameplay scene on the fixed BIOS (PAL1 renders at its native taller resolution). JP control reaches its game scene. Long-term play beyond the opening park/menu interaction is not claimed by automated evidence (disc swap is covered by Owner manual acceptance above).
+
+- **CR-CD-36: CLOSED_OWNER_VERIFIED.** Save/load/disc-swap/NVRAM-persistence manual acceptance is closed by Owner practical acceptance (HUMAN_VERIFIED). Automated evidence remains PARTIALLY_VERIFIED as recorded above; no exhaustive guarantee is claimed.
+- **CR-CD-35 (INFO):** AIF entry-branch requirement (at least one real branch in first four words) remains a future compatibility candidate, unchanged without evidence of harm.
+- **Freeze note:** No further save/load/NVRAM/disc-swap re-implementation or automated-completion work unless a concrete defect is found (O-CD-04/O-CD-05).
 
 ## CR-CD-24 — Run comparison tool
 
@@ -84,3 +88,15 @@ Candidate (design note only, not implemented upstream here): a homebrew AIF boun
 - No product `src/` changes.
 - No absolute paths, game/title strings, ROM/disc hashes, or personal paths are recorded in this document.
 - New/updated tests and tools use synthetic data only.
+
+## Phase 4 addendum (tool hardening, CR-CD-28..34)
+
+Product ROM unchanged. No `src/` change.
+
+- **CR-CD-28:** `compare_runs.py` summary fields are type-validated (expected bool/int/str/list shapes); mismatched types are reported as deviations, not passed through raw.
+- **CR-CD-29:** `same_bios_basename` means basename string equality only (`left.bios_basename == right.bios_basename`), NOT BIOS content identity.
+- **CR-CD-30:** Log milestone extraction uses anchored marker regex with a negation guard; `both_header_valid_marker` reflects marker presence only (not validation outcome beyond the marker text).
+- **CR-CD-31:** `compare_runs.py` has a Python shebang for direct execution.
+- **CR-CD-32:** Error output is generic (no absolute paths or host-specific paths emitted to stderr).
+- **CR-CD-33:** `log_status_left` / `log_status_right` distinguish `present`, `absent`, and `unreadable` (not collapsed into one state).
+- **CR-CD-34:** Tests include a synthetic real-shape fixture (metrics/log structure mirrors a real run shape) while remaining synthetic-only (no real titles, paths, hashes, or personal data).
