@@ -694,12 +694,7 @@ def _scan_strict_release(result: ScanResult, cwd: Path, patterns: List[re.Patter
                 seen_oids.add(oid)
                 blob_oids.append(oid)
     else:
-        # Fallback: include all rev-list objects (some may be trees/commits) - cat-file will return type; we must only scan blobs.
-        # We'll handle by type in batch.
-        for oid, _ in obj_entries:
-            if oid not in seen_oids:
-                seen_oids.add(oid)
-                blob_oids.append(oid)
+        raise ScanError(EXIT_EXEC, "git history enumeration failed")
 
     # read blobs
     chunk = 256
@@ -776,6 +771,8 @@ def _scan_metadata_files(result: ScanResult, paths: Sequence[str], patterns: Lis
             data = p.read_bytes()
         except Exception:
             raise ScanError(EXIT_INCOMPLETE, "metadata file could not be read")
+        if not data.strip():
+            raise ScanError(EXIT_INCOMPLETE, "metadata file is empty")
         result.counts["scanned_metadata_files"] += 1
         result.add_named_item("metadata", data, patterns, terms)
 

@@ -1009,6 +1009,91 @@ class PrivacyCheckTests(unittest.TestCase):
             self.assertIn(b"EXECUTION_ERROR", lines[0])
             self.assertNotIn(b"PASS", lines[0])
 
+    # R20 Fix 1 (CR-R19-01): undefined obj_entries fallback must be an explicit EXEC error.
+    def test_47_git_enumeration_failure_is_exec_error(self):
+        import io
+        import contextlib
+        from unittest import mock
+        import privacy_check as pc
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            secret = "FICT" + "IONAL_SECRET_123"
+            _commit(repo, "f.txt", b"clean\n")
+            base = _head(repo)
+            _commit(repo, "g.txt", b"clean2\n")
+            head = _head(repo)
+            deny = _make_denylist(tmp, [secret])
+
+            real_run_git = pc._run_git
+
+            def fake_run_git(args, cwd, input_bytes=None):
+                if "--filter=object:type=blob" in list(args):
+                    return subprocess.CompletedProcess(args=["git"] + list(args), returncode=1,
+                                                       stdout=b"", stderr=b"simulated")
+                return real_run_git(args, cwd, input_bytes=input_bytes)
+
+            argv = ["--mode", "strict", "--head", head, "--base", base,
+                    "--dummy-denylist", "--metadata-not-applicable"]
+            env = os.environ.copy()
+            env["OSS_PRIVACY_DENYLIST"] = str(deny)
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with mock.patch.object(pc, "_run_git", side_effect=fake_run_git):
+                with mock.patch.dict(os.environ, env, clear=False):
+                    with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                        rc = pc.main(argv)
+            out = buf_out.getvalue()
+            err = buf_err.getvalue()
+            combined = out + err
+            self.assertEqual(rc, 5, combined)
+            self.assertIn("EXECUTION_ERROR", out)
+            self.assertNotIn("STRICT_PASS", combined)
+            self.assertNotIn(secret, combined)
+
+    # R20 Fix 2 (CR-R19-03): empty/whitespace-only metadata file -> INCOMPLETE.
+    def test_48_empty_metadata_file_incomplete(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            secret = "FICT" + "IONAL_SECRET_123"
+            _commit(repo, "f.txt", b"clean\n")
+            base = _head(repo)
+            _commit(repo, "g.txt", b"clean2\n")
+            head = _head(repo)
+            deny = _make_denylist(tmp, [secret])
+            meta = tmp / "meta.txt"
+            meta.write_bytes(b"")
+            env = os.environ.copy(); env["OSS_PRIVACY_DENYLIST"] = str(deny)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "--mode", "strict",
+                                 "--head", head, "--base", base, "--dummy-denylist",
+                                 "--metadata-file", str(meta)],
+                                cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+            self.assertIn(b"INCOMPLETE", cp.stdout)
+            self.assertNotIn(b"STRICT_PASS", cp.stdout + cp.stderr)
+
+    def test_49_whitespace_only_metadata_file_incomplete(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            secret = "FICT" + "IONAL_SECRET_123"
+            _commit(repo, "f.txt", b"clean\n")
+            base = _head(repo)
+            _commit(repo, "g.txt", b"clean2\n")
+            head = _head(repo)
+            deny = _make_denylist(tmp, [secret])
+            meta = tmp / "meta.txt"
+            meta.write_bytes(b" \n\t\r\n  ")
+            env = os.environ.copy(); env["OSS_PRIVACY_DENYLIST"] = str(deny)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "--mode", "strict",
+                                 "--head", head, "--base", base, "--dummy-denylist",
+                                 "--metadata-file", str(meta)],
+                                cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
+            self.assertIn(b"INCOMPLETE", cp.stdout)
+            self.assertNotIn(b"STRICT_PASS", cp.stdout + cp.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
