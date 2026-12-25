@@ -29,7 +29,7 @@ Default mode is `general` (`make test-privacy` remains backwards compatible).
 | `INPUT_ERROR` | 4 | Malformed artifacts manifest JSON/shape, artifact path is a symlink. |
 | `EXECUTION_ERROR` | 5 | Git command failure or missing git object. |
 
-The scanner never exits 0 except a PASS verdict. It never prints tracebacks with
+`--help` exits 0; a scan exits 0 only on PASS. It never prints tracebacks with
 secrets; errors are reported as fixed safe messages.
 
 ## What is scanned
@@ -77,8 +77,13 @@ Detected in bytes (case-insensitive for `home`/`Users`):
 - Windows slash/mixed: `C:/Users/<segment>/` and mixed separator forms
 - UNC: `\\<segment>\<segment>\`
 
-`<segment>` is a conservative username token (1-80 bytes, no control chars or
-path-forbidden chars; spaces allowed inside, not at ends).
+`<segment>` is a conservative username token (1-80 bytes). Spaces are allowed
+inside (not at ends). Excluded: control chars and path-forbidden chars (`/ \ :
+* ? " < > |`) plus additional regex-source punctuation (`( ) [ ] { } ; , ' ` =
++`) as a known bounded false-negative tradeoff to avoid self-matching scanner
+regex literals in historical blobs. Users whose names contain those excluded
+characters may not be detected by the path patterns (denylist scanning can
+still catch them).
 
 ### Denylist terms (strict/release; also general when env is set and valid)
 The environment variable `OSS_PRIVACY_DENYLIST` names a file **outside the git
@@ -99,7 +104,8 @@ contain: matched text, file names, denylist contents, denylist path, denylist
 hash, commit author names, or metadata contents.
 
 JSON fields: `verdict`, `mode`, `head`, `base`, `dummy`, `counts`, `categories`,
-`timestamp` (UTC ISO), `tool_version`.
+`timestamp` (UTC ISO), `tool_version`. On error paths (including JSON write
+fallbacks), counts may be zero/partial because scanning may not have completed.
 
 ## Owner denylist lifecycle
 
@@ -124,6 +130,14 @@ scanner execution environment.
   claimed detectable.
 - General mode does not scan untracked files.
 - Binary/non-UTF8 names/blobs are scanned as bytes; non-UTF8 does not crash.
+- Path-pattern username segment excludes brackets, parens, quotes, apostrophe,
+  semicolon, comma, backtick, equals, and plus (in addition to control and
+  path-forbidden chars). This is a known bounded false-negative tradeoff to
+  avoid self-matching scanner regex literals in history; denylist scanning is
+  the compensating control.
+- Out of scope: tag/branch/ref names, replace refs, grafts, and promisor/partial
+  clones (shallow/partial clones are treated as INCOMPLETE; replace objects are
+  disabled for git reads).
 - A PASS means no configured pattern/term was detected by this scanner; it is not
   a guarantee of absence.
 

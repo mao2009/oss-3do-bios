@@ -144,11 +144,11 @@ test-privacy-release:
 # CI-safe: regression tests + general scan + fail-closed probe (no real denylist).
 test-privacy-ci: test-privacy-regression
 	python3 tools/privacy_check.py --mode general
-	@if env -u OSS_PRIVACY_DENYLIST python3 tools/privacy_check.py --mode strict --head $(PRIVACY_HEAD) --base $(PRIVACY_BASE) --metadata-not-applicable; then \
-		echo "ERROR: strict mode without denylist must fail closed"; exit 1; \
-	else \
-		echo "privacy fail-closed probe: OK (nonzero as expected)"; \
-	fi
+	@env -u OSS_PRIVACY_DENYLIST python3 tools/privacy_check.py --mode strict --head $(PRIVACY_HEAD) --base $(PRIVACY_BASE) --metadata-not-applicable; rc=$$?; \
+	if [ "$$rc" -ne 3 ]; then \
+		echo "ERROR: strict mode without denylist must fail closed with exit 3 (got $$rc)"; exit 1; \
+	fi; \
+	echo "privacy fail-closed probe: OK (exit 3 as expected)"
 
 test-homebrew-disc:
 	python3 -m unittest tools/homebrew-kanji/test_make_disc.py -v

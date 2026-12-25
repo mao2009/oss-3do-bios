@@ -9,6 +9,7 @@ commit author names, or metadata contents.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -88,6 +89,15 @@ def _build_path_patterns() -> List[re.Pattern]:
     slash = b"/"
     drive = b"[A-Za-z]:"
 
+    # Terminator: end-of-token or separator or whitespace/quote/punctuation.
+    # Used to match path forms where the username segment is the final token
+    # (no trailing directory separator). Space is an allowed terminator because
+    # the segment itself cannot end with a space.
+    # Double-quote accepted as terminator; single-quote omitted to avoid
+    # false positives on source escape sequences like b'\\xff\\xfe'.
+    term_end = rb"(?=$|[\s\".,;:)\]}])"
+    sep_or_end = b"(?:" + bss + b"{1,4}" + b"|/" + b"|" + term_end + b")"
+
     # Build names from fragments to avoid literal self-match in this source.
     home_name = b"ho" + b"me"
     users_name = b"Us" + b"ers"
@@ -97,24 +107,27 @@ def _build_path_patterns() -> List[re.Pattern]:
     patterns: List[bytes] = []
     # Linux: /home/<seg>/ and bare /home/<seg> at end-ish
     patterns.append(home_ci + seg + b"/")
-    patterns.append(home_ci + seg + rb"(?=$|[^A-Za-z0-9._\-\x80-\xff ])")
-    # macOS: /Users/<seg>/
-    patterns.append(b"/" + users_ci + b"/" + seg + b"/")
-    # Windows backslash: C:\Users\<seg>\ (single backslash)
-    patterns.append(drive + bss + users_ci + bss + seg + bss)
-    # repeated backslashes (1-4)
-    patterns.append(drive + bss + b"{1,4}" + users_ci + bss + b"{1,4}" + seg + bss + b"{1,4}")
+    # R19-01: allow space as terminator (segment cannot end in space).
+    patterns.append(home_ci + seg + rb"(?=$|[^A-Za-z0-9._\-\x80-\xff])")
+    # macOS: /Users/<seg>/ or end-of-token terminated
+    patterns.append(b"/" + users_ci + b"/" + seg + b"(?:" + b"/" + b"|" + term_end + b")")
+    # Windows backslash: C:\Users\<seg>\ (single backslash) or end-of-token
+    patterns.append(drive + bss + users_ci + bss + seg + b"(?:" + bss + b"|" + term_end + b")")
+    # repeated backslashes (1-4) or end-of-token
+    patterns.append(drive + bss + b"{1,4}" + users_ci + bss + b"{1,4}" + seg + b"(?:" + bss + b"{1,4}" + b"|" + term_end + b")")
     # JSON-escaped double backslashes (\\Users\\) i.e. two backslash chars in bytes
-    patterns.append(drive + bss2 + users_ci + bss2 + seg + bss2)
-    # Windows slash: C:/Users/<seg>/
-    patterns.append(drive + slash + users_ci + slash + seg + slash)
+    patterns.append(drive + bss2 + users_ci + bss2 + seg + b"(?:" + bss2 + b"|" + term_end + b")")
+    # Windows slash: C:/Users/<seg>/ or end-of-token
+    patterns.append(drive + slash + users_ci + slash + seg + b"(?:" + slash + b"|" + term_end + b")")
     # C:\Users with forward slashes mixed
-    patterns.append(drive + bss + users_ci + slash + seg + slash)
-    patterns.append(drive + slash + users_ci + bss + seg + bss)
-    # Also mixed repeated backslashes with slashes
-    patterns.append(drive + bss + b"{1,4}" + users_ci + slash + seg + slash)
-    # UNC: \\<seg>\<seg>\ (double backslash prefix)
-    patterns.append(bss2 + seg + bss + b"{1,4}" + seg + bss + b"{1,4}")
+    patterns.append(drive + bss + users_ci + slash + seg + b"(?:" + slash + b"|" + term_end + b")")
+    patterns.append(drive + slash + users_ci + bss + seg + b"(?:" + bss + b"|" + term_end + b")")
+    # Also mixed repeated backslashes with slashes / end-of-token
+    patterns.append(drive + bss + b"{1,4}" + users_ci + slash + seg + b"(?:" + slash + b"|" + term_end + b")")
+    patterns.append(drive + slash + users_ci + bss + b"{1,4}" + seg + b"(?:" + bss + b"{1,4}" + b"|" + term_end + b")")
+    # UNC: \\<seg>\<seg>\ (double backslash prefix) or end-of-token
+    # Mixed separator combos (backslash-run at each joint, slash or backslash).
+    patterns.append(bss2 + seg + b"(?:" + bss + b"{1,4}" + b"|/" + b")" + seg + b"(?:" + bss + b"{1,4}" + b"|/" + b"|" + term_end + b")")
 
     compiled: List[re.Pattern] = []
     seen = set()
@@ -135,6 +148,8 @@ PATH_PATTERNS = _build_path_patterns()
 
 def _run_git(args: Sequence[str], cwd: Optional[Path] = None, *, input_bytes: Optional[bytes] = None) -> subprocess.CompletedProcess:
     try:
+        env = os.environ.copy()
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
         return subprocess.run(
             ["git", *args],
             cwd=str(cwd) if cwd else None,
@@ -142,6 +157,7 @@ def _run_git(args: Sequence[str], cwd: Optional[Path] = None, *, input_bytes: Op
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=False,
+            env=env,
         )
     except FileNotFoundError as e:
         raise ScanError(EXIT_EXEC, "git command not found") from e
@@ -266,7 +282,8 @@ def _load_denylist(env_name: str, repo_root: Path, mode: str) -> Optional[List[s
     return terms
 
 
-def _denylist_views(term: str) -> List[bytes]:
+@functools.lru_cache(maxsize=256)
+def _denylist_views(term: str) -> Tuple[bytes, ...]:
     views: List[bytes] = []
     seen: set = set()
 
@@ -284,7 +301,6 @@ def _denylist_views(term: str) -> List[bytes]:
         # NFC normalized casefolded
         nfc = unicodedata.normalize("NFC", cf)
         add(nfc.encode("utf-8", errors="strict"))
-        # also NFD/NFKC/NFKD casefold variants? spec says "NFC-normalized casefolded text" - be explicit
         # also casefold of NFC original
         add(unicodedata.normalize("NFC", term).casefold().encode("utf-8", errors="strict"))
     except Exception:
@@ -316,11 +332,60 @@ def _denylist_views(term: str) -> List[bytes]:
             add(unicodedata.normalize("NFC", swapped.casefold()).encode("utf-8", errors="strict"))
     except Exception:
         pass
-    return views
+    return tuple(views)
 
 
-def _item_matches_denylist(data: bytes, terms: Sequence[str]) -> bool:
+class _TermView:
+    __slots__ = ("term", "views", "text_forms", "json_inners", "quote_forms", "swapped_forms")
+
+    def __init__(self, term: str):
+        self.term = term
+        self.views = _denylist_views(term)
+        t = term
+        t_cf = t.casefold()
+        t_nfc_cf = unicodedata.normalize("NFC", t_cf)
+        t_cf_nfc = unicodedata.normalize("NFC", t).casefold()
+        self.text_forms = (t, t_cf, t_nfc_cf, t_cf_nfc)
+        self.json_inners: List[Tuple[str, str]] = []
+        try:
+            for j in (json.dumps(term, ensure_ascii=True), json.dumps(term, ensure_ascii=False)):
+                inner = j[1:-1] if len(j) >= 2 else j
+                if inner:
+                    self.json_inners.append((inner, inner.casefold()))
+        except Exception:
+            pass
+        self.quote_forms: List[Tuple[str, str]] = []
+        try:
+            q = urllib.parse.quote(term, safe="")
+            if q:
+                self.quote_forms.append((q, q.casefold()))
+        except Exception:
+            pass
+        self.swapped_forms: List[Tuple[str, str, str]] = []
+        if "/" in term or "\\" in term:
+            swapped = term.replace("/", "\x00").replace("\\", "/").replace("\x00", "\\")
+            if swapped:
+                self.swapped_forms.append((swapped, swapped.casefold(), unicodedata.normalize("NFC", swapped.casefold())))
+
+
+def _precompute_term_views(terms: Sequence[str]) -> List[_TermView]:
+    return [_TermView(t) for t in terms]
+
+
+def _normalize_terms(terms: Optional[Sequence]) -> Optional[List[_TermView]]:
+    if not terms:
+        return None
+    first = terms[0]
+    if isinstance(first, _TermView):
+        return list(terms)  # type: ignore[arg-type]
+    return _precompute_term_views(list(terms))  # type: ignore[arg-type]
+
+
+def _item_matches_denylist(data: bytes, terms: Optional[Sequence]) -> bool:
     # Count items, not terms/matches — caller uses this as boolean per item.
+    term_views = _normalize_terms(terms)
+    if not term_views:
+        return False
     try:
         text = data.decode("utf-8", errors="ignore")
     except Exception:
@@ -328,35 +393,23 @@ def _item_matches_denylist(data: bytes, terms: Sequence[str]) -> bool:
     text_cf = text.casefold()
     text_nfc_cf = unicodedata.normalize("NFC", text_cf)
     text_cf_nfc = unicodedata.normalize("NFC", text).casefold()
-    for term in terms:
-        for v in _denylist_views(term):
+    for tv in term_views:
+        for v in tv.views:
             if v and v in data:
                 return True
-        t = term
+        t, t_cf, t_nfc_cf, t_cf_nfc = tv.text_forms
         if not t:
             continue
-        t_cf = t.casefold()
-        t_nfc_cf = unicodedata.normalize("NFC", t_cf)
-        t_cf_nfc = unicodedata.normalize("NFC", t).casefold()
         if t in text or t_cf in text_cf or t_nfc_cf in text_nfc_cf or t_cf_nfc in text_cf_nfc:
             return True
-        try:
-            q = urllib.parse.quote(term, safe="")
-            if q and (q in text or q.casefold() in text_cf):
+        for q, q_cf in tv.quote_forms:
+            if q in text or q_cf in text_cf:
                 return True
-        except Exception:
-            pass
-        try:
-            for j in (json.dumps(term, ensure_ascii=True), json.dumps(term, ensure_ascii=False)):
-                inner = j[1:-1] if len(j) >= 2 else j
-                if inner and (inner in text or inner.casefold() in text_cf):
-                    return True
-        except Exception:
-            pass
-        if "/" in term or "\\" in term:
-            swapped = term.replace("/", "\x00").replace("\\", "/").replace("\x00", "\\")
-            if swapped and (swapped in text or swapped.casefold() in text_cf or
-                            unicodedata.normalize("NFC", swapped.casefold()) in text_nfc_cf):
+        for inner, inner_cf in tv.json_inners:
+            if inner in text or inner_cf in text_cf:
+                return True
+        for swapped, swapped_cf, swapped_nfc_cf in tv.swapped_forms:
+            if swapped in text or swapped_cf in text_cf or swapped_nfc_cf in text_nfc_cf:
                 return True
     return False
 
@@ -394,25 +447,6 @@ class ScanResult:
             "scanned_names": 0,
         }
 
-    def add_item(self, category: str, data: bytes, patterns: List[re.Pattern], terms: Optional[Sequence[str]]) -> None:
-        self.counts["scanned_items"] += 1
-        hits = _scan_bytes(data, patterns=patterns, terms=terms)
-        for k, v in hits.items():
-            # category is the logical source category; findings are reported per finding-category
-            # but the spec says "categories{...}" counts per category and "category commit_metadata" etc.
-            # We'll count by finding category name as specified.
-            # personal_path and denylisted_term are finding types; the item category is passed separately.
-            # The spec: "category commit_metadata" / "category file_name" / "category blob_content" / "category metadata" / "category artifact_content"
-            # and "denylisted_term" as category count. Also personal path is a finding.
-            # We'll record finding categories as: <source>_personal_path? No, not stated.
-            # Simpler: record the source category when hit, and also denylisted_term.
-            pass
-        # Better: count per finding category label.
-        if "personal_path" in hits:
-            self.categories[category] = self.categories.get(category, 0) + 1
-        if "denylisted_term" in hits:
-            # report category `denylisted_term` with count of ITEMS containing >=1 term
-            self.categories["denylisted_term"] = self.categories.get("denylisted_term", 0) + 1
 
     def add_named_item(self, source_category: str, data: bytes, patterns: List[re.Pattern], terms: Optional[Sequence[str]]) -> None:
         self.counts["scanned_items"] += 1
@@ -490,12 +524,9 @@ def _git_cat_file_batch(oids: Sequence[str], cwd: Optional[Path], max_bytes: Opt
     return res
 
 
-def _git_cat_file_batch_tolerant(oids: Sequence[str], cwd: Optional[Path], max_bytes: Optional[int], *, context: str) -> Dict[str, bytes]:
-    # same as above but used internally
-    return _git_cat_file_batch(oids, cwd, max_bytes, context=context)
-
 
 def _scan_general(result: ScanResult, cwd: Path, patterns: List[re.Pattern], terms: Optional[Sequence[str]], max_bytes: Optional[int]) -> None:
+    term_views = _normalize_terms(terms)
     # git ls-files -s -z (index: mode, oid, stage, path)
     out = _git_stdout(["ls-files", "-s", "-z"], cwd, context="git ls-files")
     entries: List[Tuple[str, str]] = []  # (mode, oid)
@@ -518,6 +549,9 @@ def _scan_general(result: ScanResult, cwd: Path, patterns: List[re.Pattern], ter
             if not re.fullmatch(r"[0-9a-f]{40}", oid):
                 # skip unusual
                 continue
+            # R19-06: gitlinks/submodules (mode 160000) are not blobs in this repo.
+            if mode == "160000":
+                continue
             entries.append((mode, oid))
     # read blobs by oid
     oids = [oid for _, oid in entries]
@@ -534,7 +568,7 @@ def _scan_general(result: ScanResult, cwd: Path, patterns: List[re.Pattern], ter
                 raise ScanError(EXIT_EXEC, "git object missing")
             data = blobs[oid]
             result.counts["scanned_blobs"] += 1
-            result.add_named_item("blob_content", data, patterns, terms)
+            result.add_named_item("blob_content", data, patterns, term_views)
 
 
 def _collect_tree_blob_oids(treeish: str, cwd: Path) -> List[Tuple[str, bytes]]:
@@ -579,6 +613,7 @@ def _collect_rev_list_objects(base: str, head: str, cwd: Path) -> List[Tuple[str
 
 
 def _scan_strict_release(result: ScanResult, cwd: Path, patterns: List[re.Pattern], terms: Optional[Sequence[str]], max_bytes: int, head: str, base: str) -> None:
+    term_views = _normalize_terms(terms)
     # validate SHAs
     if not _validate_sha(head) or not _validate_sha(base):
         raise ScanError(EXIT_CONFIG, "head and base must be full 40-hex SHAs")
@@ -605,30 +640,38 @@ def _scan_strict_release(result: ScanResult, cwd: Path, patterns: List[re.Patter
             continue
         # read commit object
         raw = _git_stdout(["cat-file", "commit", oid], cwd, context="git cat-file commit")
+        # R19-13: apply max-bytes cap to per-commit object reads.
+        if len(raw) > max_bytes:
+            raise ScanError(EXIT_INCOMPLETE, "scanned object exceeds size limit")
         # scan first block + message (author/committer lines and message body)
         # raw commit format: headers\n\nmessage
         # scan the whole thing as bytes (includes author/committer)
         result.counts["scanned_commits"] += 1
-        result.add_named_item("commit_metadata", raw, patterns, terms)
+        result.add_named_item("commit_metadata", raw, patterns, term_views)
 
-    # file names: ls-tree -r -z --full-tree <head> names + rev-list --objects base..head names
+    # file names: ls-tree -r -z --full-tree <head> names + per-commit historical names.
+    # R19-05: do not use rev-list --objects names (newline/C-quoting unsafe); collect
+    # NUL-safely via per-commit git ls-tree -r -z --full-tree.
     name_blobs: List[bytes] = []
+    seen_names: set = set()
+
+    def _add_name(name: bytes) -> None:
+        if name and name not in seen_names:
+            seen_names.add(name)
+            name_blobs.append(name)
+
     tree_entries = _collect_tree_blob_oids(head, cwd)
     for _, name in tree_entries:
-        if name:
-            name_blobs.append(name)
-    obj_entries = _collect_rev_list_objects(base, head, cwd)
-    for _, name in obj_entries:
-        if name:
-            name_blobs.append(name)
-    # de-duplicate names as bytes? not required, but scanning duplicates is harmless; keep simple
-    seen_names = set()
-    for name in name_blobs:
-        if name in seen_names:
+        _add_name(name)
+    for rev in revs:
+        if not re.fullmatch(r"[0-9a-f]{40}", rev):
             continue
-        seen_names.add(name)
+        for _, name in _collect_tree_blob_oids(rev, cwd):
+            _add_name(name)
+
+    for name in name_blobs:
         result.counts["scanned_names"] += 1
-        result.add_named_item("file_name", name, patterns, terms)
+        result.add_named_item("file_name", name, patterns, term_views)
 
     # blobs: union of head-tree blobs (ls-tree) and rev-list --objects blobs
     blob_oids: List[str] = []
@@ -700,7 +743,7 @@ def _scan_strict_release(result: ScanResult, cwd: Path, patterns: List[re.Patter
             typ = typ_b.decode("ascii", errors="ignore")
             if typ == "blob":
                 result.counts["scanned_blobs"] += 1
-                result.add_named_item("blob_content", content, patterns, terms)
+                result.add_named_item("blob_content", content, patterns, term_views)
             # commits/trees encountered in fallback are ignored
             bi += 1
 
@@ -819,8 +862,14 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+class _SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # Never echo offending values/usage (may contain secrets).
+        raise SystemExit(3)
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="privacy_check.py", add_help=True)
+    p = _SafeArgumentParser(prog="privacy_check.py", add_help=True)
     p.add_argument("--mode", choices=["general", "strict", "release"], default="general")
     p.add_argument("--head")
     p.add_argument("--base")
@@ -849,7 +898,6 @@ def _emit(result: ScanResult, *, mode: str, dummy: bool, head: Optional[str], ba
     commits = result.counts.get("scanned_commits", 0)
     blobs = result.counts.get("scanned_blobs", 0)
     line = f"privacy[{mode}]: {verdict} head={head_s} base={base_s} commits={commits} blobs={blobs} categories={cat_str}"
-    print(line)
 
     obj = {
         "verdict": verdict,
@@ -862,15 +910,15 @@ def _emit(result: ScanResult, *, mode: str, dummy: bool, head: Optional[str], ba
         "timestamp": _utc_now_iso(),
         "tool_version": TOOL_VERSION,
     }
+    # R19-07: write JSON before printing human line so a JSON failure cannot
+    # leave a PASS verdict line on stdout.
     if json_out:
         try:
             p = Path(json_out)
             p.write_text(json.dumps(obj, indent=2, sort_keys=False) + "\n", encoding="utf-8")
         except Exception:
-            # Writing JSON failed; but we must not leak paths. Report as execution error.
-            _eprint("privacy: EXECUTION_ERROR could not write JSON output")
-            # But we've already printed the main line; adjust exit via exception.
             raise ScanError(EXIT_EXEC, "could not write JSON output")
+    print(line)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -926,30 +974,31 @@ def _run(args: argparse.Namespace) -> int:
     # still comes from env. For dummy runs, env must be set and valid.
     if dummy and not terms:
         raise ScanError(EXIT_CONFIG, "dummy denylist requires a configured denylist")
+    term_views = _normalize_terms(terms)
 
     result = ScanResult()
 
     # Scan
     if mode == "general":
-        _scan_general(result, cwd, PATH_PATTERNS, terms, max_bytes)
+        _scan_general(result, cwd, PATH_PATTERNS, term_views, max_bytes)
     else:
         # strict/release
-        _scan_strict_release(result, cwd, PATH_PATTERNS, terms, max_bytes, head, base)
+        _scan_strict_release(result, cwd, PATH_PATTERNS, term_views, max_bytes, head, base)
 
     # metadata
     if mode in ("strict", "release"):
         if not metadata_files and not metadata_na:
             raise ScanError(EXIT_INCOMPLETE, "strict/release mode requires metadata files or --metadata-not-applicable")
         if metadata_files:
-            _scan_metadata_files(result, metadata_files, PATH_PATTERNS, terms, max_bytes)
+            _scan_metadata_files(result, metadata_files, PATH_PATTERNS, term_views, max_bytes)
     else:
         # general: if metadata files provided, scan them too (harmless)
         if metadata_files:
-            _scan_metadata_files(result, metadata_files, PATH_PATTERNS, terms, max_bytes)
+            _scan_metadata_files(result, metadata_files, PATH_PATTERNS, term_views, max_bytes)
 
     # artifacts (release only)
     if mode == "release":
-        _scan_artifacts(result, artifacts_manifest, PATH_PATTERNS, terms, max_bytes)
+        _scan_artifacts(result, artifacts_manifest, PATH_PATTERNS, term_views, max_bytes)
 
     # Determine verdict
     failed = result.has_findings()
@@ -1027,6 +1076,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except Exception:
         # Never traceback with secrets
         _eprint("privacy: EXECUTION_ERROR unexpected failure")
+        mode = getattr(args, "mode", "general") if "args" in locals() else "general"
+        json_out = getattr(args, "json_out", None) if "args" in locals() else None
+        if isinstance(json_out, str) and json_out:
+            obj = {
+                "verdict": "EXECUTION_ERROR",
+                "mode": mode,
+                "head": None,
+                "base": None,
+                "dummy": bool(getattr(args, "dummy_denylist", False)) if "args" in locals() else False,
+                "counts": dict(sorted(ScanResult().counts.items())),
+                "categories": {},
+                "timestamp": _utc_now_iso(),
+                "tool_version": TOOL_VERSION,
+            }
+            try:
+                Path(json_out).write_text(json.dumps(obj, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+            except Exception:
+                _eprint("privacy: EXECUTION_ERROR could not write JSON output")
         return EXIT_EXEC
 
 

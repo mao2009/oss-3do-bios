@@ -841,5 +841,175 @@ class PrivacyCheckTests(unittest.TestCase):
             self.assertNotIn(b"DUMMY", cp2.stdout)
 
 
+    # R19-01
+    def test_41_bare_home_path_terminators(self):
+        # bare /home/<seg> at EOF
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            _commit(repo, "f.txt", b"see " + _linux_home_bare())
+            cp = _run(["--mode", "general"], cwd=repo)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+        # bare + newline
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            _commit(repo, "f.txt", b"see " + _linux_home_bare() + b"\n")
+            cp = _run(["--mode", "general"], cwd=repo)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+        # bare + space
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            _commit(repo, "f.txt", b"see " + _linux_home_bare() + b" more")
+            cp = _run(["--mode", "general"], cwd=repo)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+        # bare + punctuation
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            _commit(repo, "f.txt", b"see " + _linux_home_bare() + b").")
+            cp = _run(["--mode", "general"], cwd=repo)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+        # space-containing username bare + space
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            user = "j" + " " + "doe"
+            p = ("/" + "home" + "/" + user).encode()
+            _commit(repo, "f.txt", b"see " + p + b" more")
+            cp = _run(["--mode", "general"], cwd=repo)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+
+    # R19-02
+    def test_42_end_of_token_path_variants(self):
+        cases = []
+        # macOS bare/EOF
+        cases.append(b"prefix " + ("/" + "Us" + "ers" + "/" + "exam" + "pleuser").encode())
+        # macOS quote-terminated
+        cases.append(b'"' + ("/" + "Us" + "ers" + "/" + "exam" + "pleuser").encode() + b'"')
+        # windows backslash bare/EOF
+        cases.append(b"prefix " + ("C:" + "\\" + "Us" + "ers" + "\\" + "exam" + "pleuser").encode())
+        # windows backslash quote-terminated
+        cases.append(b'"' + ("C:" + "\\" + "Us" + "ers" + "\\" + "exam" + "pleuser").encode() + b'"')
+        # windows json-escaped bare/EOF
+        cases.append(b"prefix " + ("C:" + "\\\\" + "Us" + "ers" + "\\\\" + "exam" + "pleuser").encode())
+        # windows json-escaped quote-terminated
+        cases.append(b'"' + ("C:" + "\\\\" + "Us" + "ers" + "\\\\" + "exam" + "pleuser").encode() + b'"')
+        # UNC bare/EOF
+        cases.append(b"prefix " + ("\\\\" + "ser" + "ver" + "\\" + "sha" + "re").encode())
+        # UNC quote-terminated
+        cases.append(b'"' + ("\\\\" + "ser" + "ver" + "\\" + "sha" + "re").encode() + b'"')
+        # mixed separators + end-of-token
+        cases.append(b"prefix " + ("C:" + "\\\\" + "Us" + "ers" + "/" + "exam" + "pleuser").encode())
+        cases.append(b"prefix " + ("C:" + "/" + "Us" + "ers" + "\\\\" + "exam" + "pleuser").encode())
+        for i, payload in enumerate(cases):
+            with self.subTest(i=i):
+                with tempfile.TemporaryDirectory() as td:
+                    tmp = Path(td)
+                    repo = _init_repo(tmp)
+                    _commit(repo, "f.txt", payload)
+                    cp = _run(["--mode", "general"], cwd=repo)
+                    self.assertEqual(cp.returncode, 1, msg=f"case {i} not detected: {payload!r} {cp.stdout!r} {cp.stderr!r}")
+
+    # R19-03
+    def test_43_argparse_does_not_echo_sentinel(self):
+        sentinel = "SENTINEL_" + "DO_NOT_LEAK_9f3a"
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            _commit(repo, "f.txt", b"clean\n")
+            # sentinel as --mode value
+            cp = _run(["--mode", sentinel], cwd=repo)
+            self.assertEqual(cp.returncode, 3, cp.stdout + cp.stderr)
+            combined = cp.stdout + cp.stderr
+            self.assertNotIn(sentinel.encode(), combined)
+            # sentinel as unknown arg
+            cp2 = _run(["--unknown=" + sentinel], cwd=repo)
+            self.assertEqual(cp2.returncode, 3, cp2.stdout + cp2.stderr)
+            combined2 = cp2.stdout + cp2.stderr
+            self.assertNotIn(sentinel.encode(), combined2)
+
+    # R19-05
+    def test_44_historical_unicode_space_name_with_term(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            secret = "FICT" + "IONAL_SECRET_123"
+            _commit(repo, "f.txt", b"clean\n")
+            base = _head(repo)
+            # filename contains unicode + space + secret term (historical-only)
+            name = "r\u00e9port " + secret + ".txt"
+            _commit(repo, name, b"clean\n")
+            _git(["rm", "--", name], repo)
+            _git(["commit", "-m", "remove"], repo)
+            head = _head(repo)
+            deny = _make_denylist(tmp, [secret])
+            env = os.environ.copy(); env["OSS_PRIVACY_DENYLIST"] = str(deny)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "--mode", "strict",
+                                 "--head", head, "--base", base, "--dummy-denylist",
+                                 "--metadata-not-applicable"],
+                                cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+
+    def test_44b_historical_newline_name_with_term(self):
+        # Newline in filename: try; if not portable, fail with explicit report.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            secret = "FICT" + "IONAL_SECRET_123"
+            _commit(repo, "f.txt", b"clean\n")
+            base = _head(repo)
+            name = "bad\n" + secret + ".txt"
+            try:
+                p = repo / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"clean\n")
+                _git(["add", "--", name], repo)
+                _git(["commit", "-m", "add nl name"], repo)
+            except Exception as e:
+                self.fail(f"newline-in-filename not portable in this environment: {e}")
+            _git(["rm", "--", name], repo)
+            _git(["commit", "-m", "remove"], repo)
+            head = _head(repo)
+            deny = _make_denylist(tmp, [secret])
+            env = os.environ.copy(); env["OSS_PRIVACY_DENYLIST"] = str(deny)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "--mode", "strict",
+                                 "--head", head, "--base", base, "--dummy-denylist",
+                                 "--metadata-not-applicable"],
+                                cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+
+    # R19-06
+    def test_45_gitlink_submodule_skipped_in_general(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            _commit(repo, "f.txt", b"clean\n")
+            # Add a fake gitlink (mode 160000). The OID does not need to exist as a blob.
+            fake_oid = "1" * 40
+            _git(["update-index", "--add", "--cacheinfo", f"160000,{fake_oid},submod"], repo)
+            _git(["commit", "-m", "add gitlink"], repo)
+            cp = _run(["--mode", "general"], cwd=repo)
+            # Must not be EXECUTION_ERROR; should PASS (no personal path in tracked blobs).
+            self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+            self.assertIn(b"GENERAL_PASS", cp.stdout)
+
+    # R19-07
+    def test_46_json_out_write_failure_single_error_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            _commit(repo, "f.txt", b"clean\n")
+            bad_out = str(tmp / "no_such_dir" / "out.json")
+            cp = _run(["--mode", "general", "--json-out", bad_out], cwd=repo)
+            self.assertEqual(cp.returncode, 5, cp.stdout + cp.stderr)
+            lines = [l for l in cp.stdout.splitlines() if l.strip()]
+            self.assertEqual(len(lines), 1, cp.stdout + cp.stderr)
+            self.assertIn(b"EXECUTION_ERROR", lines[0])
+            self.assertNotIn(b"PASS", lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()
+
