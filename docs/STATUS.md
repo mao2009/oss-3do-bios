@@ -208,7 +208,7 @@ tooling, BiosDevKit profile, dipir evidence).
 | CR12-11 CI strict | `BIOSDEVKIT_MODE` defaults to `strict` when `CI` is set; a GitHub Actions workflow builds the pinned BiosDevKit from source and runs `make test` plus sanitizers. The binary digest is environment-specific and no longer assumed universal (optional `BIOSDEVKIT_BINARY_SHA256`) |
 | BiosDevKit PR #53 | `main` merged into the 3DO lane (`1dacf1a`); fmt/clippy/all tests pass; the real ROM/ELF validate with 29 pass, 0 fail, 0 warn. The macOS CI job is cancelled by the 15-minute runner limit (infrastructure, not a test failure) |
 | license-analyzer-rs PR #8 | Contract-change job fixed by the branch (`2df55ed`, fail-closed manifest handling and a CI fetch order fix); the macOS CI job still hits the same 15-minute runner limit |
-| 5DO real games | Final ROM: Psychic Detective (Disc 1) and D no Shokutaku (Disc 1) both boot the disc OS and reach in-game video at 20,000 frames. NVRAM is kept across runs by the emulator; in-game save/load and disc swap are not verified |
+| 5DO real games | Final ROM: MEDIA-A (Disc 1) and MEDIA-B (Disc 1) both boot the disc OS and reach in-game video at 20,000 frames. NVRAM is kept across runs by the emulator; in-game save/load and disc swap are not verified |
 | Quality gates | Clean build, ISA check, 1 MiB ROM structure, host tests (XBUS, disc, MEI, loader), ASan/UBSan/fuzz, privacy, gate self-tests (64), and the BiosDevKit strict gate pass |
 
 Not done: dipir runtime re-entry, warm reset, in-game save/load and NVRAM contents, multi-disc continuation, SectorECC, ROM file service.
@@ -231,7 +231,7 @@ machine (the investigation itself was done at `07bc02e`).
 | CR13A-10 states | DATA_PENDING and TRANSFER_ACTIVE now describe the actual drain (observed through a read hook) |
 | CR13A-11 re-entrancy | The busy guard masks IRQ/FIQ around check-and-set (CPSR saved/restored) instead of claiming atomicity; nested calls are refused. dipir runtime re-entry is still not implemented |
 | CR13A-12 MSF | Command MSF (binary, absolute block) is documented separately from the sector header MSF (absent in cooked data); boundary tests added |
-| Real games | Unmodified Opera (base core `805ac21`, without the Opera-side DIPIR fix) boots the disc OS and reaches Psychic Detective FMV at 4000 frames. 5DO keeps booting the disc OS and game. D no Shokutaku reaches in-game video on 5DO |
+| Real games | Unmodified Opera (base core `805ac21`, without the Opera-side DIPIR fix) boots the disc OS and reaches MEDIA-A FMV at 4000 frames. 5DO keeps booting the disc OS and game. MEDIA-B reaches in-game video on 5DO |
 | Not advanced | dipir runtime entry (no ABI evidence), full warm-reset UX, multi-disc continuation, in-game save/load and NVRAM contents |
 
 ## Round 15
@@ -244,12 +244,12 @@ machine (the investigation itself was done at `07bc02e`).
 | CR14-04 IRQ/FIQ | The CPSR mask/restore assembly carries memory clobbers; the GCC 13 disassembly shows the guarded accesses inside the masked region. The guard is safe from any privileged mode and refuses nested calls. Runtime dipir re-entry is still not implemented |
 | CR14-05/06 recovery | Cooked strict reads are refused (no content proof exists), never zero-filled or reported as success; recovery is bounded and ends in a diagnostic halt. Automatic restart is not implemented |
 | CR14-07 documentation | xbus.h states what is implemented (interrupt-masked guard) and what is not (runtime dipir re-entry) |
-| Multi-disc | Reached the real `INSERT DISH 2` prompt at ~60,000 frames (Psychic Detective Disc 1, no input). A 5DO CLI swap to Disc 2 (`--swap-at`) did not continue: the game stays on `WRONG DISH`, the OS issues no READ afterwards (only 0x83 persona polls), no dipir entry-0 call is observed, and the XBUS POLL trace never shows the media bit. Not achieved |
+| Multi-disc | Reached the real `INSERT DISH 2` prompt at ~60,000 frames (MEDIA-A Disc 1, no input). A 5DO CLI swap to Disc 2 (`--swap-at`) did not continue: the game stays on `WRONG DISH`, the OS issues no READ afterwards (only 0x83 persona polls), no dipir entry-0 call is observed, and the XBUS POLL trace never shows the media bit. Not achieved |
 | NVRAM / save / load | Not verified in-game. The NVRAM image is written and kept across runs by the emulator; game save/load and content checks were not exercised |
 | DIPIR runtime | Not implemented: no observed index-0 caller, so no ABI is claimed |
 | Warm reset | Low-level resume contract implemented and exercised on Opera; a user-facing warm reset is not implemented |
 | Unmodified Opera | Core `805ac21` = upstream base `ad9d717` + one commit that adds an OSS BIOS entry (13 lines in `libopera/opera_bios.c`, no XBUS/DIPIR change). It does not contain the Opera-side DIPIR fix. Core SHA-256 `4b197091c5ae026332c40ba7dd1f79087133dd826dfcdaec161908b04138854c` |
-| Game verification | Psychic Detective Disc 1: disc OS and FMV on Opera and 5DO. Multi-disc continuation, save/load, 10-minute scripted play and audio correctness are not verified |
+| Game verification | MEDIA-A Disc 1: disc OS and FMV on Opera and 5DO. Multi-disc continuation, save/load, 10-minute scripted play and audio correctness are not verified |
 
 ## Round 16 (quality convergence)
 

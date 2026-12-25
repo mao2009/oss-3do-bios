@@ -71,14 +71,14 @@ ABT trap at PC `0x320` and LR `0x03004b24`.
 
 | Emulator | Core | Result with the fixed BIOS |
 | --- | --- | --- |
-| Opera (unmodified, `opera-base` `805ac21`, no DIPIR fix) | base | Disc OS boots to eventbroker, game FMV runs (Psychic Detective Disc 1, 4000 frames) |
+| Opera (unmodified, `opera-base` `805ac21`, no DIPIR fix) | base | Disc OS boots to eventbroker, game FMV runs (MEDIA-A Disc 1, 4000 frames) |
 | 5DO 1.27.0 | - | Disc OS and game boot (regression kept) |
 
 ## Game verification
 
-* Psychic Detective (Disc 1): disc OS shell, then in-game FMV on both
+* MEDIA-A (Disc 1): disc OS shell, then in-game FMV on both
   emulators.
-* D no Shokutaku (Disc 1): in-game video on 5DO.
+* MEDIA-B (Disc 1): in-game video on 5DO.
 * Audio was captured as non-null output in the Opera runs; correctness is
   not verified.  Input, save/load, NVRAM contents and disc swap are not
   verified.

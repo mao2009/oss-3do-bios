@@ -1094,6 +1094,20 @@ class PrivacyCheckTests(unittest.TestCase):
             self.assertIn(b"INCOMPLETE", cp.stdout)
             self.assertNotIn(b"STRICT_PASS", cp.stdout + cp.stderr)
 
+    def test_50_denylist_phrase_wrapped_across_lines(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            repo = _init_repo(tmp)
+            secret = "FICT" + "IONAL WRAPPED TERM"
+            _commit(repo, "f.txt", b"FICTIONAL\nWRAPPED TERM\n")
+            deny = _make_denylist(tmp, [secret])
+            env = os.environ.copy(); env["OSS_PRIVACY_DENYLIST"] = str(deny)
+            cp = subprocess.run([sys.executable, str(SCRIPT), "--mode", "general"],
+                                cwd=str(repo), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+            self.assertIn(b"FAIL", cp.stdout)
+            self.assertNotIn(secret.encode(), cp.stdout + cp.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

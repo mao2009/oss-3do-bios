@@ -40,10 +40,10 @@ run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir /tmp/dipir-
     --watch-lowmem /tmp/dipir-e/lowmem.log --kprint /tmp/dipir-e/kprint.log
 
 # GAME-B (Disc 1), OS 24.225
-run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir /tmp/dipir-e/nvram_pd \
-    --dump-ram /tmp/dipir-e/pd_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
-    --kprint /tmp/dipir-e/pd_kprint.log
-run "<cue>" ... --dump-ram /tmp/dipir-e/pd_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
+run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir /tmp/dipir-e/nvram_game_b \
+    --dump-ram /tmp/dipir-e/game_b_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
+    --kprint /tmp/dipir-e/game_b_kprint.log
+run "<cue>" ... --dump-ram /tmp/dipir-e/game_b_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
 
 # Forced media change, with and without the DIPIR protection option
 run "<disc 1 cue>" ... --frames 30000 --swap-at 20000 --swap-disc "<disc 2 cue>" \
@@ -378,8 +378,8 @@ increments are non-atomic read-modify-write pairs.
 
 No evidence of disc OS use was found, but it is not proven for every OS:
 
-* 5DO 1.27.0, 4000 frames, OS 24.225 (Psychic Detective Disc 1) and OS 23.10
-  (D no Shokutaku Disc 1), write watch over `0x60..0x400`: after the ROM's own
+* 5DO 1.27.0, 4000 frames, OS 24.225 (MEDIA-A Disc 1) and OS 23.10
+  (MEDIA-B Disc 1), write watch over `0x60..0x400`: after the ROM's own
   frame-1 copy there were no disc OS writes.  The only later writes were the
   ROM's own counters.
 * 2 MiB RAM dumps at frame 4000: `0x70` and `0x80..0x93` are zero, and
