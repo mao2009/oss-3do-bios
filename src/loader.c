@@ -381,16 +381,8 @@ int loader_validate_kernel(uint32_t kernel, const LoadSet *set,
         log_str("kernel: invalid major version\n");
         return -1;
     }
-    {
-        const uint8_t *name = h + 0xC0;
-        uint32_t n = 0;
-        while (n < 32 && name[n] >= 0x20 && name[n] < 0x7F)
-            n++;
-        if (n == 0) {
-            log_str("kernel: missing name\n");
-            return -1;
-        }
-    }
+    /* The 32-byte kernel name at +0xC0 can be empty; it is not used for
+     * boot or handoff. */
     log_str("kernel: header valid\n");
     return 0;
 }

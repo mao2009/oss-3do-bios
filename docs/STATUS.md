@@ -139,7 +139,7 @@ documented for the CLI).
 | R-43 MSF limit | `xbus_read_block` rejects an address beyond 99:59:74 and verifies each MSF field before any FIFO write |
 | R-44 track lower bound | range checks now require the block to be at or after track 1's start, not just below the disc end |
 | R-45 session info | a failed command or drive error leaves the multisession flag unknown; the payload is not interpreted as flags and the single-session assumption is logged |
-| R-46 AIF header | branch words are no longer mandatory: NOP and zero are accepted; a foreign word is still rejected |
+| R-46 AIF header | per-word NOP/zero accepted; foreign/NV words rejected; at least one real branch required (Round 7 follow-up hardening) |
 | R-48 comments | `checked_add` return contract and `loader_clear_gaps` in-place sort documented |
 | R-42, R-47 | not addressed this round |
 | dipir ABI | the OS kernel was dumped from 5DO and disassembled. Its only dipir table accessor (kernel `0x1bfcc`) validates indices 3..6 and returns `table[index]`; the kernel calls index 5 (SectorECC) and index 10 (Disc OS version). Index 0 (runtime entry) was not called during 120,000 frames of play or after a media swap, so its argument contract is still unknown. `rom_dipir_entry` remains unimplemented |
