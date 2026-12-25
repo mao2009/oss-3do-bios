@@ -121,7 +121,34 @@ test-rom: $(TARGET).bin
 	python3 tools/check_rom.py $(TARGET).bin
 
 test-privacy:
-	python3 tools/privacy_check.py
+	python3 tools/privacy_check.py --mode general
+
+# Privacy scanner regression/unit tests (no real denylist).
+test-privacy-regression:
+	python3 -m unittest tools/test_privacy_check.py
+
+# Strict mode (owner-supplied denylist). Not in `test`.
+PRIVACY_HEAD ?= $(shell git rev-parse HEAD)
+PRIVACY_BASE ?= $(shell git merge-base origin/main HEAD 2>/dev/null || git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)
+PRIVACY_METADATA_NOT_APPLICABLE ?=
+PRIVACY_METADATA_ARGS := $(if $(filter 1,$(PRIVACY_METADATA_NOT_APPLICABLE)),--metadata-not-applicable,)
+PRIVACY_METADATA_FILE_ARGS := $(foreach f,$(PRIVACY_METADATA_FILES),--metadata-file $(f))
+
+test-privacy-strict:
+	python3 tools/privacy_check.py --mode strict --head $(PRIVACY_HEAD) --base $(PRIVACY_BASE) $(PRIVACY_METADATA_ARGS) $(PRIVACY_METADATA_FILE_ARGS)
+
+# Release mode (owner-supplied denylist + artifacts manifest). Not in `test`.
+test-privacy-release:
+	python3 tools/privacy_check.py --mode release --head $(PRIVACY_HEAD) --base $(PRIVACY_BASE) $(PRIVACY_METADATA_ARGS) $(PRIVACY_METADATA_FILE_ARGS) --artifacts-manifest $(PRIVACY_ARTIFACTS_MANIFEST)
+
+# CI-safe: regression tests + general scan + fail-closed probe (no real denylist).
+test-privacy-ci: test-privacy-regression
+	python3 tools/privacy_check.py --mode general
+	@if env -u OSS_PRIVACY_DENYLIST python3 tools/privacy_check.py --mode strict --head $(PRIVACY_HEAD) --base $(PRIVACY_BASE) --metadata-not-applicable; then \
+		echo "ERROR: strict mode without denylist must fail closed"; exit 1; \
+	else \
+		echo "privacy fail-closed probe: OK (nonzero as expected)"; \
+	fi
 
 test-homebrew-disc:
 	python3 -m unittest tools/homebrew-kanji/test_make_disc.py -v
@@ -391,4 +418,4 @@ disasm: $(TARGET).elf
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-privacy-regression test-compare-runs test-homebrew-disc test-biosdevkit test-biosdevkit-gate test-biosdevkit-strict test-sanitize kanji-font kanji-rom verify-kanji-rom kanji-rom-repro
+.PHONY: all size disasm clean test test-host test-xbus test-rom test-privacy test-privacy-regression test-privacy-strict test-privacy-release test-privacy-ci test-compare-runs test-homebrew-disc test-biosdevkit test-biosdevkit-gate test-biosdevkit-strict test-sanitize kanji-font kanji-rom verify-kanji-rom kanji-rom-repro

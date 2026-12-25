@@ -47,6 +47,9 @@ jobs:
       - name: Unit tests and the strict quality gate
         run: make test BIOSDEVKIT_TIMEOUT=120
 
+      - name: Privacy scanner regression (no real denylist)
+        run: make test-privacy-ci
+
       - name: Sanitizers and fuzzing
         run: make test-sanitize
 
