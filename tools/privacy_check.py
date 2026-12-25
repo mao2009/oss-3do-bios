@@ -393,7 +393,14 @@ def _item_matches_denylist(data: bytes, terms: Optional[Sequence]) -> bool:
     text_cf = text.casefold()
     text_nfc_cf = unicodedata.normalize("NFC", text_cf)
     text_cf_nfc = unicodedata.normalize("NFC", text).casefold()
+    # Whitespace-collapsed views catch denylisted phrases wrapped across lines.
+    text_ws = " ".join(text.split())
+    text_ws_cf = text_ws.casefold()
     for tv in term_views:
+        term_ws = " ".join(tv.term.split())
+        term_ws_cf = term_ws.casefold()
+        if term_ws and (term_ws in text_ws or term_ws_cf in text_ws_cf):
+            return True
         for v in tv.views:
             if v and v in data:
                 return True

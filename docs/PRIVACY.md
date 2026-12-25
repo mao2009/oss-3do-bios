@@ -132,8 +132,9 @@ non-empty file, exists, regular file, not inside repo, UTF-8, no overlong line,
 not blank-only.
 
 For each scanned item, term matching considers: raw bytes, casefolded text,
-NFC-normalized casefolded text, JSON-escaped forms, URL percent-encoded form,
-and separator-swapped (`\` <-> `/`) forms. Findings are reported only as the
+NFC-normalized casefolded text, whitespace-collapsed text (catches phrases
+wrapped across lines), JSON-escaped forms, URL percent-encoded form, and
+separator-swapped (`\` <-> `/`) forms. Findings are reported only as the
 category count (`denylisted_term` items), never the term/match.
 
 ## Safe output rules
