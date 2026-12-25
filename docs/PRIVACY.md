@@ -15,6 +15,35 @@ a proof that no sensitive data exists.
   `NOT_RUN` — never reported as a PASS — and must not block merge or release.
   Their fail-closed behavior when invoked is unchanged.
 
+## Pre-publication check scope (incident remediation)
+
+Before publishing any public-facing text, check it for anonymous-target
+identifiers and personal data, reusing `tools/privacy_check.py` rather than
+adding a new framework or a repository denylist:
+
+| Surface | Check method |
+| --- | --- |
+| PR title / body, Issue title / body | Export the draft text to an Owner-managed file outside the repo and pass it to `--metadata-file` in `strict` mode with the Owner-managed denylist; also edit the current text before posting |
+| PR comments, reviews, review comments, Issue comments | Same export + check before submitting; do not paste verification logs or real media identifiers into comments |
+| Commit messages | Covered by `commit_metadata` in `strict`/`release` scans; keep messages free of media titles, disc filenames and personal paths |
+| Public CI logs and artifacts | Avoid printing real media names/paths in test output; review workflow commands and artifact manifests. `release` mode checks the manifest when run |
+| Official site, external articles, cross-repo technical reports | Check the text with the same exported-metadata procedure before publication; use the approved anonymous identifiers in every repository |
+
+Operational rules:
+
+- `general` (`make test-privacy`) plus a reasonable review for obvious secrets
+  and personal data remains mandatory; `strict`, `release` and denylist/
+  metadata supply follow the Owner ruling above.
+- Record unrun optional checks as `NOT_RUN`; never treat `NOT_RUN` as a PASS,
+  and never stop publication solely because an optional check was not run.
+- The denylist stays outside the repository (`OSS_PRIVACY_DENYLIST`, mode
+  `0600`); never add a formal denylist file to a public repository.
+- For incident response, scan full public history once to locate residual
+  leaks; going forward, scope checks to the public diff/metadata being added.
+- GitHub PR/Issue edit revisions retain previous text; correcting only the
+  current body is not equivalent to deleting an edit revision. Use GitHub's
+  "Delete revision from history" UI when revision removal is required.
+
 ## Modes
 
 | Mode | Purpose | Denylist | Metadata | Artifacts |
