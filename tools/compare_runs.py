@@ -47,14 +47,14 @@ _ALLOWED_BUTTONS = {
     "UP", "DOWN", "LEFT", "RIGHT", "START", "SELECT",
 }
 _ALLOWED_LOG_COUNT_KEYS = {"debug", "info", "warn", "error"}
-_STATUS_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_STATUS_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
 def _basename(value: Any) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        value = str(value)
+        return None
     value = value.strip()
     if not value:
         return value
@@ -163,7 +163,7 @@ def extract_summary(metrics: dict[str, Any]) -> dict[str, Any]:
         bios_name = _basename(metrics.get("bios"))
 
     status = metrics.get("status")
-    if not (isinstance(status, str) and _STATUS_RE.match(status)):
+    if not (isinstance(status, str) and _STATUS_RE.fullmatch(status)):
         status = None
 
     def _nonneg_int_field(name: str) -> int | None:
@@ -283,8 +283,14 @@ def compare_runs(left_arg: str, right_arg: str) -> dict[str, Any]:
     return result
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):  # noqa: D102 - keep stderr free of argv
+        print("compare_runs: invalid arguments", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description="Privacy-safe comparison of two OSS 3DO BIOS run outputs.")
     parser.add_argument("left", help="Run dir or metrics.json path")
     parser.add_argument("right", help="Run dir or metrics.json path")

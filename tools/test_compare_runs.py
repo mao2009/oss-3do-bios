@@ -334,6 +334,27 @@ class CompareRunsTest(unittest.TestCase):
         self.assertEqual(s["bios_filename"], "oss-3do-bios.bin")
         self.assertEqual(s["title"], "Game.iso")
 
+    def test_non_string_title_bios_rejected(self):
+        s = compare_runs.extract_summary({
+            "title_path": {"p": "/private/x.iso"},
+            "bios_path": ["/private/b.bin"],
+            "bios_name": 42,
+            "status": "ok\n",
+        })
+        self.assertIsNone(s["title"])
+        self.assertIsNone(s["bios_filename"])
+        self.assertIsNone(s["bios_name"])
+        self.assertIsNone(s["status"])
+
+    def test_argparse_error_no_argv_leak(self):
+        import subprocess as _sp
+        secret = "/private/should/not/appear"
+        r = _sp.run([sys.executable, str(TOOLS / "compare_runs.py"), "a", "b", secret],
+                    capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn(secret, r.stderr)
+        self.assertIn("invalid arguments", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
