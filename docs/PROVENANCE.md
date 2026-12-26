@@ -34,9 +34,11 @@ Hardware and boot-protocol facts were learned from:
 | 5DO | proprietary binary | used as a black-box reference emulator |
 | Owned 3DO game discs | commercial media, not redistributed | observed volume label, RomTag table and disc OS layout |
 
-The boot ROM contains no proprietary BIOS bytes, no Portfolio code and no
-game data. The disc OS is loaded from the user's own disc at runtime and is
-never embedded in the ROM.
+In the inspections performed for this record, no evidence was found that the
+boot ROM contains proprietary BIOS bytes, Portfolio code, or game data.
+This does not claim proof of absence beyond those inspections. The disc OS
+is loaded from the user's own disc at runtime and is never embedded in
+the ROM.
 
 The logo asset is shared with oss-pce-cd-bios (MIT, original Owner-provided
 branding); see `SPLASH.md`.
