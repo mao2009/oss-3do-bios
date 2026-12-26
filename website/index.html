@@ -43,7 +43,7 @@
           <a class="btn btn-secondary" href="#getting-started">Get started</a>
           <a class="btn btn-secondary" href="https://github.com/sponsors/mao2009">Sponsor</a>
         </div>
-        <p class="note">Not an official manufacturer product. No proprietary BIOS, OS, or game data is included.</p>
+        <p class="note">Not an official manufacturer product. Inspections found no evidence of proprietary BIOS, OS, or game data being included.</p>
       </div>
     </section>
 
@@ -57,8 +57,8 @@
           This project provides that boot ROM.
         </p>
         <p>
-          It does <strong>not</strong> contain Portfolio, does <strong>not</strong> provide an operating system,
-          and does <strong>not</strong> include proprietary BIOS/boot ROM or game data.
+          It does <strong>not</strong> contain Portfolio and does <strong>not</strong> provide an operating system.
+          Inspections found no evidence of proprietary BIOS/boot ROM or game data being included.
           Compatibility is improving, but this is not yet a complete replacement for every use case.
         </p>
       </div>
@@ -78,7 +78,7 @@
           </div>
           <div class="card">
             <h3>Open design</h3>
-            <p>MIT-licensed, readable source, and documented behavior. No proprietary BIOS code is copied.</p>
+            <p>MIT-licensed, readable source, and documented behavior. Inspections found no evidence of copied proprietary BIOS code.</p>
           </div>
           <div class="card">
             <h3>Emulator-tested</h3>
@@ -113,8 +113,8 @@
               <tr><td>Disc OS boot to shell (5DO)</td><td>Verified</td></tr>
               <tr><td>Commercial-content boot verification (5DO)</td><td>Observed (limited, evidence-based)</td></tr>
               <tr><td>Commercial-content boot/FMV verification (Opera, unmodified base core)</td><td>Observed (limited, evidence-based)</td></tr>
-              <tr><td>Disc swap continuation</td><td>Not confirmed end-to-end</td></tr>
-              <tr><td>In-game save/load / NVRAM content</td><td>Not verified end-to-end (NVRAM image persistence across emulator runs observed)</td></tr>
+              <tr><td>Disc swap continuation</td><td>Owner-verified historically (Phase 3 manual acceptance); automated evidence partial; not re-verified on current ROM</td></tr>
+              <tr><td>In-game save/load / NVRAM content</td><td>Owner-verified historically (Phase 3 manual acceptance); automated evidence partial (NVRAM persistence across runs observed)</td></tr>
               <tr><td>RePlay3DO compatibility</td><td>Partial (blocking issue around XBUS interrupt/completion behavior)</td></tr>
               <tr><td>Real hardware</td><td>Not verified (<code>HARDWARE_UNVERIFIED</code>)</td></tr>
             </tbody>
@@ -174,8 +174,7 @@
           </table>
         </div>
         <p>
-          Behavior differs by emulator/core version. Disc swap continuation and in-game save/load are not verified end-to-end.
-          NVRAM image persistence across emulator runs has been observed, but in-game save/load behavior/content was not verified.
+          Behavior differs by emulator/core version. Disc swap continuation and in-game save/load have Owner manual practical acceptance in the Phase 3 record; automated evidence remains partial and no exhaustive guarantee is claimed.
           See <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a>.
         </p>
       </div>
@@ -262,7 +261,7 @@ make</code></pre>
   <footer class="footer">
     <div class="wrap">
       <p><strong>oss-3do-bios</strong> — An independent, MIT-licensed boot ROM for the 3DO platform.</p>
-      <p>Not an official manufacturer product. No proprietary BIOS, OS, or game data included.</p>
+      <p>Not an official manufacturer product. Inspections found no evidence of proprietary BIOS, OS, or game data inclusion.</p>
       <div class="footer-links">
         <a href="https://github.com/mao2009/oss-3do-bios">GitHub</a>
         <a href="https://github.com/mao2009/oss-3do-bios/blob/main/LICENSE">License (MIT)</a>

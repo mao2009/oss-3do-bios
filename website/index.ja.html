@@ -43,7 +43,7 @@
           <a class="btn btn-secondary" href="#getting-started">はじめかた</a>
           <a class="btn btn-secondary" href="https://github.com/sponsors/mao2009">支援する</a>
         </div>
-        <p class="note">公式メーカー製品ではありません。プロプライエタリなBIOS、OS、ゲームデータは含みません。</p>
+        <p class="note">公式メーカー製品ではありません。実施した検査では、プロプライエタリなBIOS・OS・ゲームデータの混入を示す証拠は確認されませんでした。</p>
       </div>
     </section>
 
@@ -56,7 +56,7 @@
           このプロジェクトはそのブートROMを提供します。
         </p>
         <p>
-          Portfolio を含まず、独自のオペレーティングシステムも提供せず、プロプライエタリなBIOS/ブートROMやゲームデータも含みません。
+          Portfolio を含まず、独自のオペレーティングシステムも提供しません。実施した検査では、プロプライエタリなBIOS/ブートROMやゲームデータの混入を示す証拠は確認されませんでした。
           互換性は改善していますが、現時点ですべての用途を完全に置き換えるものではありません。
         </p>
       </div>
@@ -111,8 +111,8 @@
               <tr><td>ディスクOSのシェル起動（5DO）</td><td>確認済み</td></tr>
               <tr><td>市販コンテンツ起動の検証（5DO）</td><td>限定的に確認（証拠ベース）</td></tr>
               <tr><td>市販コンテンツ起動/FMVの検証（Opera、非改変ベースコア）</td><td>限定的に確認（証拠ベース）</td></tr>
-              <tr><td>ディスク交換後の継続</td><td>端到端では未確認</td></tr>
-              <tr><td>ゲーム内セーブ/ロード・NVRAM内容</td><td>端到端では未検証（エミュレーター実行をまたぐNVRAMイメージ保持は観測）</td></tr>
+              <tr><td>ディスク交換後の継続</td><td>過去にOwner手動で実用受入（Phase 3）。自動証拠は部分的で現在のROMでは再検証未実施</td></tr>
+              <tr><td>ゲーム内セーブ/ロード・NVRAM内容</td><td>過去にOwner手動で実用受入（Phase 3）。自動証拠は部分的（実行をまたぐNVRAM保持は観測）</td></tr>
               <tr><td>RePlay3DO互換性</td><td>一部対応（XBUS割り込み/完了挙動まわりに阻害要因あり）</td></tr>
               <tr><td>実機</td><td>未検証（<code>HARDWARE_UNVERIFIED</code>）</td></tr>
             </tbody>
@@ -172,8 +172,7 @@
           </table>
         </div>
         <p>
-          挙動はエミュレーター/コアの版によって異なります。ディスク交換後の継続およびゲーム内セーブ/ロードは端到端では未検証です。
-          エミュレーター実行をまたぐNVRAMイメージ保持は観測されていますが、ゲーム内セーブ/ロード挙動・内容は未検証です。
+          挙動はエミュレーター/コアの版によって異なります。ディスク交換後の継続とゲーム内セーブ/ロードについてはPhase 3の記録でOwner手動の実用受入があります。自動証拠は部分的であり、網羅的な保証は主張しません。
           <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a> を参照してください。
         </p>
       </div>
@@ -259,7 +258,7 @@ make</code></pre>
   <footer class="footer">
     <div class="wrap">
       <p><strong>oss-3do-bios</strong> — 3DOプラットフォーム向けの独立したMITライセンスのブートROM。</p>
-      <p>公式メーカー製品ではありません。プロプライエタリなBIOS、OS、ゲームデータは含みません。</p>
+      <p>公式メーカー製品ではありません。実施した検査では、プロプライエタリなBIOS・OS・ゲームデータの混入を示す証拠は確認されませんでした。</p>
       <div class="footer-links">
         <a href="https://github.com/mao2009/oss-3do-bios">GitHub</a>
         <a href="https://github.com/mao2009/oss-3do-bios/blob/main/LICENSE">License (MIT)</a>

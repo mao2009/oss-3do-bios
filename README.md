@@ -16,10 +16,10 @@ An open-source BIOS for the 3DO platform.
 It initializes the hardware, reads a disc, loads the operating system mastered
 on that disc, and hands control to it.
 
-This project implements that boot ROM. It does **not** contain Portfolio, does
-**not** provide an operating system of its own, and does **not** include any
-proprietary BIOS, boot ROM, or game data. It is not an official manufacturer
-product.
+This project implements that boot ROM. It does **not** contain Portfolio and
+does **not** provide an operating system of its own. Inspections performed
+for this project found no evidence of proprietary BIOS, boot ROM, or game
+data being included. It is not an official manufacturer product.
 
 ## Why this project
 
@@ -65,8 +65,8 @@ not a complete replacement for all use cases.
 | Disc OS boots to shell (5DO) | Yes |
 | Commercial-content boot verification (5DO) | Observed (limited; see [Status](docs/STATUS.md)) |
 | Commercial-content boot/FMV verification (Opera, unmodified base core) | Observed (limited; see [Status](docs/STATUS.md)) |
-| Disc swap continuation | Not confirmed end-to-end (prompt reached in tests; continuation not confirmed) |
-| In-game save/load / NVRAM content | Not verified end-to-end (NVRAM image persistence across emulator runs observed) |
+| Disc swap continuation | Owner-verified historically (manual practical acceptance, Phase 3); automated evidence partial; not re-verified on the current ROM in the latest round |
+| In-game save/load / NVRAM content | Owner-verified historically (manual practical acceptance, Phase 3); automated evidence partial (NVRAM persistence across emulator runs observed) |
 | RePlay3DO compatibility | Partial (early OS startup progresses; blocking issue remains) |
 | Real hardware | Not verified (`HARDWARE_UNVERIFIED`) |
 
@@ -138,8 +138,7 @@ by the owner.
 
 - Real hardware is not verified (`HARDWARE_UNVERIFIED`).
 - Compatibility is not complete; not all games or scenarios are supported.
-- Disc swap continuation is not confirmed end-to-end (a disc-change prompt was reached in tests; continuation was not confirmed).
-- In-game save/load and NVRAM content are not verified end-to-end. NVRAM image persistence across emulator runs has been observed, but in-game save/load behavior/content was not verified.
+- Disc swap continuation and in-game save/load have Owner manual practical acceptance in the Phase 3 record (see docs/CD_BOOT_COMPAT_PHASE3.md); automated evidence remains partial and no exhaustive guarantee is claimed. They were not re-verified end-to-end on the current ROM in the latest verification round.
 - RePlay3DO has a blocking issue after early OS startup around XBUS interrupt/completion behavior (cause details may evolve; see technical docs).
 - Emulator-specific workarounds are not added to the BIOS; emulator defects should be fixed in the emulator.
 - The boot ROM does not implement RSA signature authentication (by design).

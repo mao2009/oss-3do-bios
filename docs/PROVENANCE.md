@@ -1,8 +1,9 @@
 # Provenance and licensing
 
-The project is MIT licensed (`LICENSE`, Copyright (c) 2026 loach — holder name
-contested; see Open questions). This record states where each part came from.
-It is not a legal opinion.
+The project is MIT licensed (`LICENSE`, Copyright (c) 2026 loach). Copyright
+notices for the Owner's own work in this repository are unified under that
+name (see Open questions). This record states where each part came from. It
+is not a legal opinion.
 
 ## Code
 
@@ -10,7 +11,8 @@ All source in `src/`, `ld/` and `tools/` was written for this project, except
 where a file header says otherwise:
 
 * `tools/logo_convert.py` contains a PNG decoder adapted from
-  oss-pce-cd-bios `tools/logo_convert.py` (MIT, Copyright (c) 2026 mao2009).
+  oss-pce-cd-bios `tools/logo_convert.py` (MIT, Copyright (c) 2026 loach;
+  the same Owner's project).
 * `tools/inspect_disc.py` is this project's own tool.
 
 No code was copied from a proprietary BIOS, from Portfolio, or from
@@ -32,9 +34,11 @@ Hardware and boot-protocol facts were learned from:
 | 5DO | proprietary binary | used as a black-box reference emulator |
 | Owned 3DO game discs | commercial media, not redistributed | observed volume label, RomTag table and disc OS layout |
 
-The boot ROM contains no proprietary BIOS bytes, no Portfolio code and no
-game data. The disc OS is loaded from the user's own disc at runtime and is
-never embedded in the ROM.
+In the inspections performed for this record, no evidence was found that the
+boot ROM contains proprietary BIOS bytes, Portfolio code, or game data.
+This does not claim proof of absence beyond those inspections. The disc OS
+is loaded from the user's own disc at runtime and is never embedded in
+the ROM.
 
 The logo asset is shared with oss-pce-cd-bios (MIT, original Owner-provided
 branding); see `SPLASH.md`.
@@ -89,9 +93,11 @@ self-declaration. See `THIRD_PARTY.md` for the licence composition.
 
 * The 3DO name and its compatibility implications are an Owner/legal
   question, not resolved by this document.
-* `LICENSE` says "Copyright (c) 2026 loach" while this document and the logo
-  asset name `mao2009` (README.md carries no copyright-holder line).  Which
-  holder is correct is an Owner decision; no holder is changed by guesswork
-  here.
+* Copyright-holder naming is resolved: `loach` (the name in `LICENSE`) and
+  the GitHub account name `mao2009` are the same Owner. Copyright notices
+  for the Owner's own work in this repository (including the logo asset and
+  its converter) are unified under `loach`. Account names in URLs (for
+  example GitHub Sponsors) are identifiers, not copyright holders, and are
+  unchanged. Third-party copyright notices are not altered.
 * RePlay3DO's own license is an Owner decision tracked in that project; this
   document does not change it.

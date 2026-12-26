@@ -28,7 +28,7 @@ workers were launched and verified, they produced no work).
 
 ## Agent Evaluator (agent-evaluator-rs)
 
-Binary: `~/src/agent-evaluator-rs/target/release/agent-evaluator`
+Binary: `<agent-evaluator-checkout>/target/release/agent-evaluator`
 (local build, not vendored here).
 
 Trusted-evidence channel established this round:
@@ -116,14 +116,14 @@ additionally covered by independent read-only review either way.
   `--skip-kanji` now demonstrably yields exit 2 with the skipped
   check named. The transactional make tests are in the collector's
   required command list (CR11-07).
-- Trusted collector copy: `/tmp/opencode/trusted-collector/` with
+- Trusted collector copy: `<local-evidence-dir>/trusted-collector/` with
   pinned SHA-256
   `a89d203194c3bbc92ffe3fe56ca4c2726eb0dea1d1f035d5827dff8d1663650c`
   (the collector also embeds its own content hash in every report's
   snapshot, so tampering with the in-repo copy is detectable
   against the pinned copy). Tamper demonstration: appending one
   line changes the digest (`2e9331c1…`), i.e. detectable.
-- Enforcer demonstration (sandbox `/tmp/opencode/enforcer-test`,
+- Enforcer demonstration (sandbox `<local-evidence-dir>/enforcer-test`,
   init + pinned policy with `trusted-collector/**` and `evidence/**`
   in worker `not_paths`): `agent-enforcer authorize --agent worker
   --operation fs.write --path trusted-collector/...` returned

@@ -379,7 +379,7 @@ Any mismatch fails. There is no silent fallback.
 
 1. `--biosdevkit PATH`
 2. `$BIOSDEVKIT`
-3. `~/src/BiosDevKit/target/release/biosdevkit`
+3. `$HOME/src/BiosDevKit/target/release/biosdevkit` (the gate's default)
 
 An explicitly selected binary (option or environment) that is missing, not
 a regular file, not executable, or the wrong version fails. Only the
@@ -403,7 +403,7 @@ make test-biosdevkit-strict                  # source checkout required
 ```
 
 `BIOSDEVKIT_SOURCE` selects the source checkout (default in strict mode:
-`~/src/BiosDevKit`). `BIOSDEVKIT_TIMEOUT` overrides the 60 second limit.
+`$HOME/src/BiosDevKit`). `BIOSDEVKIT_TIMEOUT` overrides the 60 second limit.
 
 ### JSON report policy
 

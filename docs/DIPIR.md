@@ -31,33 +31,33 @@ sha256sum build/oss-3do-bios.bin   # f6e3a7f3ba1dbd42d20995e1ab76860d64667359a72
 sha256sum build/oss-3do-bios.bin   # f709e8eba73c15ff03a0459014aa81b8a458261907f746e7dbaaece6597a149c
 ```
 
-Runs (5DO 1.27.0, `~/opt/5do/FiveDo.Cli`):
+Runs (5DO 1.27.0, local `FiveDo.Cli` installation):
 
 ```
 # GAME-A (Disc 1), OS 23.10
-run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir /tmp/dipir-e/nvram2 \
-    --dump-ram /tmp/dipir-e/ram_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
-    --watch-lowmem /tmp/dipir-e/lowmem.log --kprint /tmp/dipir-e/kprint.log
+run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir <local-evidence>/nvram2 \
+    --dump-ram <local-evidence>/ram_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
+    --watch-lowmem <local-evidence>/lowmem.log --kprint <local-evidence>/kprint.log
 
 # GAME-B (Disc 1), OS 24.225
-run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir /tmp/dipir-e/nvram_game_b \
-    --dump-ram /tmp/dipir-e/game_b_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
-    --kprint /tmp/dipir-e/game_b_kprint.log
-run "<cue>" ... --dump-ram /tmp/dipir-e/game_b_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
+run "<cue>" --bios build/oss-3do-bios.bin --frames 15000 --nvram-dir <local-evidence>/nvram_game_b \
+    --dump-ram <local-evidence>/game_b_full.bin --dump-ram-offset 0 --dump-ram-length 0x48000 \
+    --kprint <local-evidence>/game_b_kprint.log
+run "<cue>" ... --dump-ram <local-evidence>/game_b_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
 
 # Forced media change, with and without the DIPIR protection option
 run "<disc 1 cue>" ... --frames 30000 --swap-at 20000 --swap-disc "<disc 2 cue>" \
-    --dump-ram /tmp/dipir-e/swap_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
+    --dump-ram <local-evidence>/swap_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
 run "<disc 1 cue>" ... --frames 30000 --opera-dipir --swap-at 20000 --swap-disc "<disc 2 cue>" \
-    --dump-ram /tmp/dipir-e/swap2_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
+    --dump-ram <local-evidence>/swap2_2mb.bin --dump-ram-offset 0 --dump-ram-length 0x200000
 
 # Writes to the table window only
 run "<disc 1 cue>" ... --frames 15000 \
-    --watch-lowmem /tmp/dipir-e/watch_table15k.log --watch-start 0x200 --watch-end 0x230
+    --watch-lowmem <local-evidence>/watch_table15k.log --watch-start 0x200 --watch-end 0x230
 
 # Instruction trace ending just after the Disc OS version call
 trace "<disc 1 cue>" --bios build/oss-3do-bios.bin --frames 56 \
-    --ring 500000 --count 500000 --out /tmp/dipir-e/trace_call56.log
+    --ring 500000 --count 500000 --out <local-evidence>/trace_call56.log
 ```
 
 The 5DO RAM dump stores each 32-bit word in little-endian byte order. It must

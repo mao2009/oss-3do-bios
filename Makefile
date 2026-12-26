@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # oss-3do-bios build
 #
-# The ARM toolchain is expected as arm-none-eabi-* on PATH.  On this host a
-# user-local toolchain lives in ~/.local/arm-toolchain/usr/bin.
+# The ARM toolchain is expected as arm-none-eabi-* on PATH.  On the
+# development host a user-local toolchain provides it (see TOOLCHAIN below).
 
 # The ARM toolchain is taken from PATH by default.  Override with
 #   make TOOLCHAIN=/path/to/bin CROSS=arm-none-eabi-
