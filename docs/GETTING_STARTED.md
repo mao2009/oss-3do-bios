@@ -10,14 +10,15 @@ code, an operating system, or game data.
 
 ## Requirements
 
-- `arm-none-eabi-gcc` (binutils + newlib)
+- `arm-none-eabi-gcc` (cross compiler)
+- `arm-none-eabi-binutils` (assembler/linker/objcopy/objdump; usually installed as a dependency of the compiler package on Debian/Ubuntu)
 - `make`
 - `python3`
 
-On Debian/Ubuntu-based systems, the cross toolchain package is typically:
+On Debian/Ubuntu-based systems (as used by CI):
 
 ```sh
-sudo apt-get install gcc-arm-none-eabi
+sudo apt-get install gcc-arm-none-eabi make python3
 ```
 
 ## Build
@@ -58,8 +59,9 @@ No retail BIOS is required.
 
 ## Emulator notes
 
-- **5DO**: currently the best-tested emulator.
-- **RePlay3DO**: partial compatibility; known issues remain.
+- **5DO**: currently the best-evidenced emulator.
+- **Opera (opera-libretro)**: limited verification observed on an unmodified base core (see STATUS/Compatibility).
+- **RePlay3DO**: partial compatibility; known blocking issue remains.
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for evidence-based status.
 

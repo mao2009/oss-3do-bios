@@ -24,9 +24,17 @@ product.
 ## Why this project
 
 - Preserve and study the 3DO platform with open, inspectable firmware.
-- Provide a legal, MIT-licensed boot ROM that can be built from source.
+- Provide an independently developed, MIT-licensed boot ROM that can be built from source.
 - Improve emulator and developer workflows with transparent behavior and tests.
 - Keep the boot path understandable for future maintenance and research.
+
+## Design policy
+
+- Independent MIT firmware; not a copy of the retail BIOS.
+- **No RSA signature gate.** Signed and unsigned discs and homebrew are all accepted. This is a deliberate product decision, not a missing feature. The boot ROM does not authenticate disc content and does not provide secure boot; RSA-related services are compatibility stubs that report success. Data-safety checks (bounds, overflow, header, transfer length, corrupted data) are implemented independently of signature checking.
+- Targets real 3DO hardware and compatible machines. No emulator-specific workarounds in the BIOS; emulator defects should be fixed in the emulator.
+- 1 MiB ROM image. Kanji ROM is an external, optional asset.
+- Physical hardware is not available here: `HARDWARE_UNVERIFIED`.
 
 ## Key features
 
@@ -55,8 +63,11 @@ not a complete replacement for all use cases.
 | Kernel handoff (`r6`/`r7`/`r8` ABI) | Yes |
 | Splash logo display | Yes, verified on 5DO |
 | Disc OS boots to shell (5DO) | Yes |
-| Commercial game boot verification (5DO) | In progress / evidence exists (see [Status](docs/STATUS.md)) |
-| RePlay3DO compatibility | Partial (boots to OS startup; known blocking issue remains) |
+| Commercial-content boot verification (5DO) | Observed (limited; see [Status](docs/STATUS.md)) |
+| Commercial-content boot/FMV verification (Opera, unmodified base core) | Observed (limited; see [Status](docs/STATUS.md)) |
+| Disc swap continuation | Not confirmed end-to-end (prompt reached in tests; continuation not confirmed) |
+| In-game save/load / NVRAM content | Not verified end-to-end (NVRAM image persistence across emulator runs observed) |
+| RePlay3DO compatibility | Partial (early OS startup progresses; blocking issue remains) |
 | Real hardware | Not verified (`HARDWARE_UNVERIFIED`) |
 
 For detailed, evidence-based status, see [docs/STATUS.md](docs/STATUS.md) and
@@ -66,10 +77,11 @@ For detailed, evidence-based status, see [docs/STATUS.md](docs/STATUS.md) and
 
 | Emulator | Status | Notes |
 | --- | --- | --- |
-| 5DO | Best current support | Disc OS boot and commercial-game boot verification have been observed; some behaviors remain unverified. |
-| RePlay3DO | Partial | Disc OS startup progresses, but a known XBUS interrupt/completion-model gap remains. |
+| 5DO | Best current evidence | Disc OS boot and limited commercial-content boot verification observed; some scenarios remain unverified. |
+| Opera (opera-libretro, unmodified base core) | Limited verification observed | Disc OS boot and limited commercial-content boot/FMV observed on a specific unmodified base core documented in STATUS; broader compatibility not verified. |
+| RePlay3DO | Partial | Early OS startup progresses; a blocking issue remains around XBUS interrupt/completion behavior (see STATUS/REPLAY3DO-HANDOFF). |
 
-Behavior differs by emulator. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
+Behavior differs by emulator and by emulator/core version. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 for details and limits.
 
 ## Getting started
@@ -126,9 +138,10 @@ by the owner.
 
 - Real hardware is not verified (`HARDWARE_UNVERIFIED`).
 - Compatibility is not complete; not all games or scenarios are supported.
-- Disc swap continuation is not verified.
-- In-game save/load and NVRAM content verification are not complete.
-- RePlay3DO has a known blocking issue after early OS startup.
+- Disc swap continuation is not confirmed end-to-end (a disc-change prompt was reached in tests; continuation was not confirmed).
+- In-game save/load and NVRAM content are not verified end-to-end. NVRAM image persistence across emulator runs has been observed, but in-game save/load behavior/content was not verified.
+- RePlay3DO has a blocking issue after early OS startup around XBUS interrupt/completion behavior (cause details may evolve; see technical docs).
+- Emulator-specific workarounds are not added to the BIOS; emulator defects should be fixed in the emulator.
 - The boot ROM does not implement RSA signature authentication (by design).
 
 ## Contributing

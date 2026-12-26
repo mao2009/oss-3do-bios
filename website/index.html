@@ -111,8 +111,11 @@
               <tr><td>Component loading / kernel handoff</td><td>Supported</td></tr>
               <tr><td>Splash logo display</td><td>Verified on 5DO</td></tr>
               <tr><td>Disc OS boot to shell (5DO)</td><td>Verified</td></tr>
-              <tr><td>Commercial game boot verification (5DO)</td><td>Observed (limited, evidence-based)</td></tr>
-              <tr><td>RePlay3DO compatibility</td><td>Partial (known blocking issue)</td></tr>
+              <tr><td>Commercial-content boot verification (5DO)</td><td>Observed (limited, evidence-based)</td></tr>
+              <tr><td>Commercial-content boot/FMV verification (Opera, unmodified base core)</td><td>Observed (limited, evidence-based)</td></tr>
+              <tr><td>Disc swap continuation</td><td>Not confirmed end-to-end</td></tr>
+              <tr><td>In-game save/load / NVRAM content</td><td>Not verified end-to-end (NVRAM image persistence across emulator runs observed)</td></tr>
+              <tr><td>RePlay3DO compatibility</td><td>Partial (blocking issue around XBUS interrupt/completion behavior)</td></tr>
               <tr><td>Real hardware</td><td>Not verified (<code>HARDWARE_UNVERIFIED</code>)</td></tr>
             </tbody>
           </table>
@@ -154,19 +157,25 @@
             <tbody>
               <tr>
                 <td>5DO</td>
-                <td>Best current support</td>
-                <td>Disc OS boot and limited commercial-game boot verification observed. Some scenarios remain unverified.</td>
+                <td>Best current evidence</td>
+                <td>Disc OS boot and limited commercial-content boot verification observed. Some scenarios remain unverified.</td>
+              </tr>
+              <tr>
+                <td>Opera (opera-libretro)</td>
+                <td>Limited verification observed</td>
+                <td>Disc OS boot and limited commercial-content boot/FMV observed on an unmodified base core documented in STATUS.</td>
               </tr>
               <tr>
                 <td>RePlay3DO</td>
                 <td>Partial</td>
-                <td>Early OS startup progresses; known XBUS interrupt/completion-model gap remains.</td>
+                <td>Early OS startup progresses; a blocking issue remains around XBUS interrupt/completion behavior.</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p>
-          Behavior differs by emulator. Disc swap continuation, in-game save/load, and real hardware are not verified.
+          Behavior differs by emulator/core version. Disc swap continuation and in-game save/load are not verified end-to-end.
+          NVRAM image persistence across emulator runs has been observed, but in-game save/load behavior/content was not verified.
           See <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a>.
         </p>
       </div>

@@ -17,8 +17,10 @@ compatible emulator.
 
 ## Which emulators are supported?
 
-Compatibility is currently best on 5DO. RePlay3DO has partial support with known
-issues. See [COMPATIBILITY.md](COMPATIBILITY.md).
+Compatibility evidence currently exists for 5DO (best current evidence), Opera
+(opera-libretro, limited verification on an unmodified base core documented in
+STATUS), and RePlay3DO (partial, blocking issue remains). Behavior differs by
+emulator/core version. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Does it run all games?
 
@@ -38,8 +40,11 @@ feature.
 
 ## Is disc swap / save / load supported?
 
-Disc swap continuation and in-game save/load are not fully verified. See
-[STATUS.md](STATUS.md) and [COMPATIBILITY.md](COMPATIBILITY.md).
+Not confirmed end-to-end. A disc-change prompt was reached in tests, but
+continuation after swap was not confirmed. NVRAM image persistence across
+emulator runs has been observed, but in-game save/load behavior and NVRAM
+content were not verified. See [STATUS.md](STATUS.md) and
+[COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Where can I download a ROM?
 

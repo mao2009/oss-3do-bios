@@ -109,8 +109,11 @@
               <tr><td>コンポーネントロード / カーネルハンドオフ</td><td>対応</td></tr>
               <tr><td>スプラッシュロゴ表示</td><td>5DOで確認</td></tr>
               <tr><td>ディスクOSのシェル起動（5DO）</td><td>確認済み</td></tr>
-              <tr><td>市販ゲーム起動の検証（5DO）</td><td>確認あり（限定的・証拠ベース）</td></tr>
-              <tr><td>RePlay3DO互換性</td><td>一部対応（既知の阻害要因あり）</td></tr>
+              <tr><td>市販コンテンツ起動の検証（5DO）</td><td>限定的に確認（証拠ベース）</td></tr>
+              <tr><td>市販コンテンツ起動/FMVの検証（Opera、非改変ベースコア）</td><td>限定的に確認（証拠ベース）</td></tr>
+              <tr><td>ディスク交換後の継続</td><td>端到端では未確認</td></tr>
+              <tr><td>ゲーム内セーブ/ロード・NVRAM内容</td><td>端到端では未検証（エミュレーター実行をまたぐNVRAMイメージ保持は観測）</td></tr>
+              <tr><td>RePlay3DO互換性</td><td>一部対応（XBUS割り込み/完了挙動まわりに阻害要因あり）</td></tr>
               <tr><td>実機</td><td>未検証（<code>HARDWARE_UNVERIFIED</code>）</td></tr>
             </tbody>
           </table>
@@ -152,19 +155,25 @@
             <tbody>
               <tr>
                 <td>5DO</td>
-                <td>現時点で最も進んでいる</td>
-                <td>ディスクOS起動と限定的な市販ゲーム起動の検証を確認。一部シナリオは未検証。</td>
+                <td>現時点で最も証拠がある</td>
+                <td>ディスクOS起動と限定的な市販コンテンツ起動の検証を確認。一部シナリオは未検証。</td>
+              </tr>
+              <tr>
+                <td>Opera（opera-libretro）</td>
+                <td>限定的に確認</td>
+                <td>STATUSに記載の非改変ベースコアで、ディスクOS起動と限定的な市販コンテンツ起動/FMVを確認。</td>
               </tr>
               <tr>
                 <td>RePlay3DO</td>
                 <td>一部対応</td>
-                <td>OS起動の初期段階までは進む。XBUS割り込み/完了モデルに既知のギャップあり。</td>
+                <td>OS起動の初期段階までは進む。XBUS割り込み/完了挙動まわりに阻害要因あり。</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p>
-          挙動はエミュレーターごとに異なります。ディスク交換後の継続、ゲーム内セーブ/ロード、実機は未検証です。
+          挙動はエミュレーター/コアの版によって異なります。ディスク交換後の継続およびゲーム内セーブ/ロードは端到端では未検証です。
+          エミュレーター実行をまたぐNVRAMイメージ保持は観測されていますが、ゲーム内セーブ/ロード挙動・内容は未検証です。
           <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a> を参照してください。
         </p>
       </div>
