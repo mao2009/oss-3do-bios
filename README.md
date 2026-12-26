@@ -16,10 +16,10 @@ An open-source BIOS for the 3DO platform.
 It initializes the hardware, reads a disc, loads the operating system mastered
 on that disc, and hands control to it.
 
-This project implements that boot ROM. It does **not** contain Portfolio, does
-**not** provide an operating system of its own, and does **not** include any
-proprietary BIOS, boot ROM, or game data. It is not an official manufacturer
-product.
+This project implements that boot ROM. It does **not** contain Portfolio and
+does **not** provide an operating system of its own. Inspections performed
+for this project found no evidence of proprietary BIOS, boot ROM, or game
+data being included. It is not an official manufacturer product.
 
 ## Why this project
 
