@@ -16,8 +16,8 @@ image, and test scenario.
 | Commercial-content boot verification (5DO) | Observed (limited) | Limited commercial-content boot verification observed in 5DO; not all scenarios verified. |
 | Commercial-content boot/FMV verification (Opera, unmodified base core) | Observed (limited) | Limited commercial-content boot/FMV observed on an unmodified opera-libretro base core documented in STATUS.md; broader compatibility not verified. |
 | RePlay3DO boot | Partial | Early OS startup progresses; a blocking issue remains around XBUS interrupt/completion behavior. |
-| Disc swap continuation | Not confirmed end-to-end | A disc-change prompt was reached in tests; continuation after swap was not confirmed. |
-| In-game save/load | Not verified end-to-end | Not confirmed as working in-game. |
+| Disc swap continuation | Owner-verified (historical); automated partial | Owner manual practical acceptance is recorded in [CD Boot Compatibility Phase 3](CD_BOOT_COMPAT_PHASE3.md) (CR-CD-36, HUMAN_VERIFIED). Automated evidence remains PARTIALLY_VERIFIED, and continuation was not re-verified end-to-end on the current ROM in the latest round. |
+| In-game save/load | Owner-verified (historical); automated partial | Same Phase 3 record (CR-CD-36). NVRAM persistence across emulator runs was also observed; no exhaustive guarantee is claimed. |
 | NVRAM image persistence across emulator runs | Observed (limited) | NVRAM image persistence across emulator runs was observed; in-game save/load behavior and NVRAM content were not verified. |
 | Real hardware | Not verified | `HARDWARE_UNVERIFIED`. |
 
@@ -56,7 +56,7 @@ Known limits / notes:
 
 - Evidence is limited to specific recorded scenarios; broad compatibility is not verified.
 - Results may depend on emulator/core version and emulator-side behavior.
-- Disc swap continuation and in-game save/load were not confirmed as end-to-end working in the recorded STATUS evidence.
+- Disc swap continuation and in-game save/load have Owner manual practical acceptance in the Phase 3 record (CR-CD-36); automated evidence is PARTIALLY_VERIFIED and current-ROM end-to-end re-verification is pending (see the summary table above).
 
 ### RePlay3DO
 
@@ -86,7 +86,7 @@ Known blocking issue:
 - No claim of compatibility with all games.
 - No claim of complete compatibility.
 - No claim of real-hardware operation.
-- No claim of disc-swap continuation or in-game save/load unless explicitly verified end-to-end.
+- No claim of disc-swap continuation or in-game save/load beyond the recorded evidence: Owner manual practical acceptance (Phase 3, CR-CD-36) with automated evidence PARTIALLY_VERIFIED; no exhaustive guarantee is claimed.
 - No claim of secure boot / RSA authentication (RSA gate is intentionally not implemented).
 
 ## Evidence

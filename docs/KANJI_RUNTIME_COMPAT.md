@@ -10,7 +10,7 @@ verification on hardware.
 This report supplements `KANJI.md`. It records, per test item, a verdict of
 **PROVEN**, **BLOCKED(reason)**, or **NOT_ATTEMPTED(reason)**, with pointers
 to local evidence logs. Evidence logs and scripts are kept outside the
-repository under `/tmp/opencode/kanji-runtime/` (logs/, scripts/, runs/);
+repository in a local evidence directory outside the repo (logs/, scripts/, runs/);
 they are not part of this commit. Emulator binaries, retail media, and the
 generated Kanji ROM are likewise local-only and are never committed.
 
@@ -23,7 +23,7 @@ labelled throughout as:
 | --- | --- | --- |
 | Opera-base | `opera_libretro.so` + `opera-test-harness` from the local `opera-base` tree at `805ac21` | Upstream plus exactly one commit (`805ac21`, +13 lines in `libopera/opera_bios.c`) adding an OSS-BIOS registry entry for ROM1. The ROM2/font load path is unchanged from its parent. Called "unmodified" only in that narrow, ROM2-specific sense (same convention as `REPLAY3DO-HANDOFF.md`). |
 | Opera-r13 | core + harness from the local `opera-r13` tree at `7693603` | **Modified**: trace hooks and ROM1 BIOS name/size validation on top of `805ac21`. The font/ROM2 code paths (`opera_lr_opts.c` font functions, `opera_mem.c`, `opera_clio.c`, `FONTS[]`) have no diff versus `805ac21` (verified by grep of the diff), but the binary as a whole is modified, so results are labelled modified. |
-| 5DO | `~/opt/5do/FiveDo` / `FiveDo.Cli`, version 1.27.0 | **Unmodified** vendor release binary. No patching of any kind was applied. |
+| 5DO | `FiveDo` / `FiveDo.Cli` (local 5DO installation), version 1.27.0 | **Unmodified** vendor release binary. No patching of any kind was applied. |
 
 Any experiment that bypasses a local tool's own checks is flagged inline
 where it happens. No CRC was spoofed, and no modified-emulator result is
@@ -33,15 +33,15 @@ presented as an unmodified-emulator result.
 
 | Item | Found | Runnable headless? |
 | --- | --- | --- |
-| 5DO 1.27.0 (`FiveDo`, `FiveDo.Cli`) | `~/opt/5do/` | Yes: `FiveDo.Cli` runs `run`/`trace`/`bios` subcommands without a display (exit 0). `xvfb-run` also available. |
-| Opera (r13 modified; base near-upstream) | `~/work/opera-r13/`, `~/work/opera-base/` (libretro core `.so` + test harness) | Yes: harness is headless by design (frames + PNG screenshots). |
+| 5DO 1.27.0 (`FiveDo`, `FiveDo.Cli`) | local 5DO installation | Yes: `FiveDo.Cli` runs `run`/`trace`/`bios` subcommands without a display (exit 0). `xvfb-run` also available. |
+| Opera (r13 modified; base near-upstream) | local Opera work trees (libretro core `.so` + test harness) | Yes: harness is headless by design (frames + PNG screenshots). |
 | RetroArch | `/usr/local/bin/retroarch` | **No**: fails to start (`libjack.so.0` missing). Not used; the harness drives the same libretro core. |
 | Shinonome Kanji ROM (generated, this project) | `shinonome` worktree `build/kanji-font/kanji-rom.bin` (1 MiB) | Rebuilt from `4359d01` sources during this investigation; byte-identical to the existing artifact (see item 1). |
 | oss-3do-bios (this project) | `shinonome` worktree `build/oss-3do-bios.bin` (1 MiB) | Used as ROM1 in the runs below. |
 | Anonymous stock/reference control Kanji ROM (local only) | Two stock images present locally; no identifiers, hashes or paths recorded here | Read-only functional comparison only (item 1) and local emulator runs. Never copied into the repo; no hashes, glyphs, or strings from it appear in this report. |
 | Retail game media | Japanese retail title, anonymised as DISC-A (used read-only; no title or path recorded here) | Booted in both emulators (items 5, 8). |
-| BiosDevKit | `~/src/BiosDevKit` at `b9fa8e6` | Validation tooling only; not a 3DO application SDK (item 6). |
-| ARM toolchain | `~/.local/arm-toolchain/usr/bin/arm-none-eabi-gcc` 13.2.1 | Present, but no Portfolio SDK libraries (item 6). |
+| BiosDevKit | local BiosDevKit checkout at `b9fa8e6` | Validation tooling only; not a 3DO application SDK (item 6). |
+| ARM toolchain | `arm-none-eabi-gcc` 13.2.1 (locally installed toolchain) | Present, but no Portfolio SDK libraries (item 6). |
 
 ## Summary table
 
@@ -527,7 +527,7 @@ No retail identifier, hash, path or title name is reproduced.
 
 ## Evidence index (local only, not committed)
 
-Under `/tmp/opencode/kanji-runtime/`:
+Under the local evidence directory:
 
 - `logs/00_inventory.txt` — environment inventory
 - `logs/01_opera_code_audit.txt` — scoped Opera greps (both trees)

@@ -6,7 +6,7 @@ Owner-provided branding).  The image is never modified; only derived data is
 written to `src/logo_data.c`.
 
 The PNG decoder is adapted from oss-pce-cd-bios `tools/logo_convert.py`
-(MIT License, Copyright (c) 2026 mao2009); only the parts needed for an
+(MIT License, Copyright (c) 2026 loach); only the parts needed for an
 indexed, non-interlaced PNG are kept.
 """
 import argparse
@@ -146,7 +146,7 @@ def main() -> int:
     lines.append("/* Shared OSS BIOS branding logo, adapted from")
     lines.append(" * oss-pce-cd-bios assets/branding/logo-pce.png")
     lines.append(f" * (SHA-256 {EXPECTED_SHA256}),")
-    lines.append(" * MIT License, Copyright (c) 2026 mao2009. */")
+    lines.append(" * MIT License, Copyright (c) 2026 loach. */")
     lines.append('#include "logo_data.h"')
     lines.append("")
     lines.append(f"const uint32_t logo_width = {width};")

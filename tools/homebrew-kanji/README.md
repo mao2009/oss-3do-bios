@@ -52,14 +52,14 @@ Measured (dev host, Round 13):
 $ sh tools/homebrew-kanji/build.sh
 ISA check: no forbidden instructions
 1016 tools/homebrew-kanji/out/kanji_probe.bin
-$ python3 tools/homebrew-kanji/make_disc.py /tmp/hbimg.bin --cue2352
-wrote /tmp/hbimg.bin: 229 sectors (468992 B), probe=1016B
-wrote /tmp/hbimg.bin.cue (+2352 BIN)
+$ python3 tools/homebrew-kanji/make_disc.py hbimg.bin --cue2352
+wrote hbimg.bin: 229 sectors (468992 B), probe=1016B
+wrote hbimg.bin.cue (+2352 BIN)
 ```
 
 ## Boot evidence (modified Opera r13 and unmodified 5DO 1.27.0, oss-BIOS ROM1)
 
-Opera run shape (local evidence under `/tmp/opencode/kanji-runtime/round13/`):
+Opera run shape (local evidence in a local evidence directory):
 harness with `--title hbimg.bin.cue --bios build/oss-3do-bios.bin
 --option opera_font=<whitelisted system-directory font name>` (ROM2
 pre-placed in the harness system directory under a whitelisted name,

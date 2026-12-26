@@ -286,8 +286,8 @@ No new feature was implemented. Regression: 5DO disc OS + game boot, Opera (base
 ```sh
 make
 # 5DO
-~/opt/5do/FiveDo.Cli run "GAME.cue" --bios build/oss-3do-bios.bin \
-    --frames 4000 --kprint /tmp/kp.txt
+FiveDo.Cli run "<disc cue>" --bios build/oss-3do-bios.bin \
+    --frames 4000 --kprint <local-evidence>/kp.txt
 # RePlay3DO
 replay3do run --bios build/oss-3do-bios.bin --disc GAME.cue --frames 400 --json
 ```

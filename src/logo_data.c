@@ -3,7 +3,7 @@
 /* Shared OSS BIOS branding logo, adapted from
  * oss-pce-cd-bios assets/branding/logo-pce.png
  * (SHA-256 14f6345580c3603589a77c5c6259b36100404451c6a2b1e4191912824d2fa581),
- * MIT License, Copyright (c) 2026 mao2009. */
+ * MIT License, Copyright (c) 2026 loach. */
 #include "logo_data.h"
 
 const uint32_t logo_width = 128;

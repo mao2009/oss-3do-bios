@@ -40,11 +40,11 @@ feature.
 
 ## Is disc swap / save / load supported?
 
-Not confirmed end-to-end. A disc-change prompt was reached in tests, but
-continuation after swap was not confirmed. NVRAM image persistence across
-emulator runs has been observed, but in-game save/load behavior and NVRAM
-content were not verified. See [STATUS.md](STATUS.md) and
-[COMPATIBILITY.md](COMPATIBILITY.md).
+Owner manual practical acceptance for save/load, disc swap, and NVRAM
+persistence is recorded in [CD Boot Compatibility Phase 3](CD_BOOT_COMPAT_PHASE3.md)
+(CR-CD-36); automated evidence remains PARTIALLY_VERIFIED and no exhaustive
+guarantee is claimed. These flows were not re-verified end-to-end on the
+current ROM in the latest round. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Where can I download a ROM?
 

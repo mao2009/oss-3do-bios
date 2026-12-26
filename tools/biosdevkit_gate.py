@@ -22,7 +22,7 @@ choice):
 
 1. ``--biosdevkit PATH``
 2. ``$BIOSDEVKIT``
-3. ``~/src/BiosDevKit/target/release/biosdevkit``
+3. ``$HOME/src/BiosDevKit/target/release/biosdevkit``
 
 An explicitly selected binary that is missing, not executable, or the wrong
 version fails the gate.  Only the default path may be absent, and only
@@ -800,7 +800,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--biosdevkit", help="validator binary (overrides $BIOSDEVKIT)")
     parser.add_argument("--source", help="BiosDevKit source checkout to verify "
                         "(default in strict mode: $BIOSDEVKIT_SOURCE or "
-                        "~/src/BiosDevKit)")
+                        "$HOME/src/BiosDevKit)")
     parser.add_argument("--mode", choices=MODES, default="required",
                         help="optional allows SKIP when the default tool is "
                              "absent; required fails; strict also requires a "

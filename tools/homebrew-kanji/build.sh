@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Build the GCC homebrew probe and ISA-check it for ARM60 (ARMv3).
 # Usage: build.sh [toolchain-bin-dir] [out-dir]
-# Defaults: ~/.local/arm-toolchain/usr/bin, ./out next to this script.
+# Defaults: the user-local toolchain bin dir (see Makefile), ./out next
+# to this script.
 set -eu
 CD=${CD:-arm-none-eabi-}
 TC=${1:-$HOME/.local/arm-toolchain/usr/bin}

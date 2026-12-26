@@ -10,7 +10,7 @@ OSS BIOS family shares one identity.
 | Original | oss-pce-cd-bios `assets/branding/logo-pce.png` |
 | Format | PNG, indexed, 4 bpp, 128x128 |
 | SHA-256 | `14f6345580c3603589a77c5c6259b36100404451c6a2b1e4191912824d2fa581` |
-| License | MIT (oss-pce-cd-bios `LICENSE`, Copyright (c) 2026 mao2009) |
+| License | MIT (oss-pce-cd-bios `LICENSE`, Copyright (c) 2026 loach) |
 | Provenance | Owner-provided original branding asset; see that repo's `assets/branding/README.md` |
 
 The image is not modified. Only derived data is generated.
