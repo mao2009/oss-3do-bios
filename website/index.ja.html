@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>oss-3do-bios — 3DOプラットフォーム向けオープンソースBIOS</title>
+  <meta name="description" content="oss-3do-bios は 3DOプラットフォーム向けの独立したMITライセンスのブートROMです。オープンソースで、ソースからビルドでき、開発中です。">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">本文へ移動</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.ja.html" aria-label="oss-3do-bios ホーム">
+        <span class="brand-mark">oss-3do-bios</span>
+      </a>
+      <nav class="nav" aria-label="メイン">
+        <a href="#features">特徴</a>
+        <a href="#status">状況</a>
+        <a href="#getting-started">はじめかた</a>
+        <a href="#compatibility">互換性</a>
+        <a href="#docs">ドキュメント</a>
+        <a href="#sponsor">支援</a>
+      </nav>
+      <div class="lang"><a href="index.html" lang="en" hreflang="en">English</a> | 日本語</div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <p class="eyebrow">3DOプラットフォーム向けオープンソースファームウェア</p>
+        <h1>oss-3do-bios</h1>
+        <p class="tagline">Preserving the past. Building an open future.</p>
+        <p class="lead">
+          3DOプラットフォーム向けの、独立したMITライセンスのブートROMです。
+          ハードウェアを初期化し、ディスクを読み取り、ディスクOSをロードして制御を渡します。
+          ソースからビルドでき、挙動と証拠に基づいて開発しています。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/mao2009/oss-3do-bios">GitHubで見る</a>
+          <a class="btn btn-secondary" href="#getting-started">はじめかた</a>
+          <a class="btn btn-secondary" href="https://github.com/sponsors/mao2009">支援する</a>
+        </div>
+        <p class="note">公式メーカー製品ではありません。プロプライエタリなBIOS、OS、ゲームデータは含みません。</p>
+      </div>
+    </section>
+
+    <section class="section" id="about">
+      <div class="wrap">
+        <h2>このプロジェクトについて</h2>
+        <p>
+          <code>oss-3do-bios</code> は、3DOのブートROMを独立したオープンソースプロジェクトとして実装するものです。
+          3DOの起動は2段階構成で、ブートROMがハードウェアを初期化し、CDを読み、ディスク上に収録されたOSをロードして制御を渡します。
+          このプロジェクトはそのブートROMを提供します。
+        </p>
+        <p>
+          Portfolio を含まず、独自のオペレーティングシステムも提供せず、プロプライエタリなBIOS/ブートROMやゲームデータも含みません。
+          互換性は改善していますが、現時点ですべての用途を完全に置き換えるものではありません。
+        </p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="features">
+      <div class="wrap">
+        <h2>主な特徴</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>ソースからビルド</h3>
+            <p>標準的なARMツールでビルドできる1 MiBブートROMイメージ。固定ツールチェーンで再現可能です。</p>
+          </div>
+          <div class="card">
+            <h3>CDブートフロー</h3>
+            <p>XBUS/MEI転送、ボリュームラベル解析、RomTag解析、コンポーネントロード、カーネルハンドオフを実装。</p>
+          </div>
+          <div class="card">
+            <h3>オープンな設計</h3>
+            <p>MITライセンス、読みやすいソース、挙動のドキュメント化。プロプライエタリBIOSコードはコピーしていません。</p>
+          </div>
+          <div class="card">
+            <h3>エミュレーターで検証</h3>
+            <p>エミュレーター上で証拠ベースの検証を実施。実機は未検証です。</p>
+          </div>
+          <div class="card">
+            <h3>Homebrewに配慮</h3>
+            <p>RSA署名ゲートは設計上実装しません。署名済み/未署名ディスク、homebrew を受け入れます。</p>
+          </div>
+          <div class="card">
+            <h3>漢字ROMツール</h3>
+            <p>任意の外部漢字ROMアセット（Shinonomeベース）を扱うためのオープンなビルド基盤。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="status">
+      <div class="wrap">
+        <h2>開発状況</h2>
+        <p>開発中です。以下は要約であり、証拠と制限はStatus/Compatibilityドキュメントを参照してください。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>項目</th><th>状態</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>1 MiB ROMイメージのビルド</td><td>対応</td></tr>
+              <tr><td>CD-ROM転送 / ラベル / RomTag解析</td><td>対応（エミュレーターで検証）</td></tr>
+              <tr><td>コンポーネントロード / カーネルハンドオフ</td><td>対応</td></tr>
+              <tr><td>スプラッシュロゴ表示</td><td>5DOで確認</td></tr>
+              <tr><td>ディスクOSのシェル起動（5DO）</td><td>確認済み</td></tr>
+              <tr><td>市販ゲーム起動の検証（5DO）</td><td>確認あり（限定的・証拠ベース）</td></tr>
+              <tr><td>RePlay3DO互換性</td><td>一部対応（既知の阻害要因あり）</td></tr>
+              <tr><td>実機</td><td>未検証（<code>HARDWARE_UNVERIFIED</code>）</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">全ゲーム対応、完全互換、実機動作を主張するものではありません。</p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="getting-started">
+      <div class="wrap">
+        <h2>はじめかた</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>必要なもの</h3>
+            <p><code>arm-none-eabi-gcc</code>（binutils + newlib）、<code>make</code>、<code>python3</code>。</p>
+          </div>
+          <div class="card">
+            <h3>ビルド</h3>
+            <pre><code>make</code></pre>
+            <p><code>build/oss-3do-bios.bin</code>（1 MiB）を生成します。</p>
+          </div>
+          <div class="card">
+            <h3>使い方</h3>
+            <p><code>build/oss-3do-bios.bin</code> を対応エミュレーターのBIOSとして読み込み、3DOディスクを起動します。小売BIOSは不要です。</p>
+          </div>
+        </div>
+        <p>詳細は <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/GETTING_STARTED.md">Getting Started ガイド</a> を参照してください。</p>
+      </div>
+    </section>
+
+    <section class="section" id="compatibility">
+      <div class="wrap">
+        <h2>互換性</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>エミュレーター</th><th>状態</th><th>備考</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>5DO</td>
+                <td>現時点で最も進んでいる</td>
+                <td>ディスクOS起動と限定的な市販ゲーム起動の検証を確認。一部シナリオは未検証。</td>
+              </tr>
+              <tr>
+                <td>RePlay3DO</td>
+                <td>一部対応</td>
+                <td>OS起動の初期段階までは進む。XBUS割り込み/完了モデルに既知のギャップあり。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          挙動はエミュレーターごとに異なります。ディスク交換後の継続、ゲーム内セーブ/ロード、実機は未検証です。
+          <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a> を参照してください。
+        </p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="docs">
+      <div class="wrap">
+        <h2>ドキュメント</h2>
+        <ul class="doc-list">
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/README.md">README（英語）</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/README.ja.md">README（日本語）</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/GETTING_STARTED.md">Getting Started</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/FAQ.md">FAQ</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/STATUS.md">Status / Evidence</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/BOOT.md">Boot / Contract</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/KANJI.md">Kanji ROM</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/PRIVACY.md">Privacy / Publication Rules</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/INDEX.md">Documentation Index</a></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="downloads">
+      <div class="wrap">
+        <h2>ダウンロード</h2>
+        <p>
+          現時点でビルド済みリリースバイナリはありません。ソースからビルドしてください。
+        </p>
+        <pre><code>git clone https://github.com/mao2009/oss-3do-bios.git
+cd oss-3do-bios
+make</code></pre>
+        <p class="note">ビルドにより <code>build/oss-3do-bios.bin</code>（1 MiB）が生成されます。</p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="roadmap">
+      <div class="wrap">
+        <h2>ロードマップ</h2>
+        <p>方向性（確約ではありません）:</p>
+        <ul class="status-list">
+          <li>エミュレーター互換性と起動の信頼性を改善する。</li>
+          <li>RePlay3DO の阻害要因を調査・記録する。</li>
+          <li>ディスク交換、セーブ/ロード、NVRAM挙動を証拠ベースで検証する。</li>
+          <li>ドキュメントと開発参加導線を改善する。</li>
+          <li>可能になった段階で実機検証を評価する（現時点は <code>HARDWARE_UNVERIFIED</code>）。</li>
+        </ul>
+        <p class="note">優先度は、証拠・メンテナのキャパシティ・安全性制約により変わる場合があります。</p>
+      </div>
+    </section>
+
+    <section class="section" id="contributing">
+      <div class="wrap">
+        <h2>コントリビュート</h2>
+        <p>
+          コントリビュートを歓迎します。変更は焦点を絞り、証拠に基づき、プライバシー/公開ルールを尊重してください。
+        </p>
+        <ul class="status-list">
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/CONTRIBUTING.md">Contributing ガイド</a>を確認する。</li>
+          <li>作業前に <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/STATUS.md">Status</a> と既存ドキュメントを確認する。</li>
+          <li>プロプライエタリなBIOS/OSコード、ゲームデータ、商用ゲームタイトル、非公開の媒体識別子を含めない。</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="sponsor">
+      <div class="wrap">
+        <h2>プロジェクトを支援する</h2>
+        <div class="sponsor-box">
+          <p>
+            このプロジェクトが役立つ場合は、GitHub Sponsors を通じて開発を支援できます。
+            支援は、オープンソース開発の継続、互換性改善、検証、ドキュメント維持に役立ちます。
+          </p>
+          <p>
+            <a class="btn btn-primary" href="https://github.com/sponsors/mao2009">GitHubで支援する</a>
+          </p>
+          <p class="note">スポンサーシップは、特定の機能・期限・ハードウェア対応結果を保証するものではありません。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <p><strong>oss-3do-bios</strong> — 3DOプラットフォーム向けの独立したMITライセンスのブートROM。</p>
+      <p>公式メーカー製品ではありません。プロプライエタリなBIOS、OS、ゲームデータは含みません。</p>
+      <div class="footer-links">
+        <a href="https://github.com/mao2009/oss-3do-bios">GitHub</a>
+        <a href="https://github.com/mao2009/oss-3do-bios/blob/main/LICENSE">License (MIT)</a>
+        <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/PRIVACY.md">Privacy</a>
+        <a href="https://github.com/sponsors/mao2009">Sponsor</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
