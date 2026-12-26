@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>oss-3do-bios — Open-source BIOS for the 3DO platform</title>
+  <meta name="description" content="oss-3do-bios is an independent, MIT-licensed boot ROM for the 3DO platform. Open source, built from scratch, and under active development.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="oss-3do-bios home">
+        <span class="brand-mark">oss-3do-bios</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="#features">Features</a>
+        <a href="#status">Status</a>
+        <a href="#getting-started">Get started</a>
+        <a href="#compatibility">Compatibility</a>
+        <a href="#docs">Docs</a>
+        <a href="#sponsor">Sponsor</a>
+      </nav>
+      <div class="lang">English | <a href="index.ja.html" lang="ja" hreflang="ja">日本語</a></div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <p class="eyebrow">Open-source firmware for the 3DO platform</p>
+        <h1>oss-3do-bios</h1>
+        <p class="tagline">Preserving the past. Building an open future.</p>
+        <p class="lead">
+          An independent, MIT-licensed boot ROM for the 3DO platform.
+          It initializes hardware, reads a disc, loads the disc OS, and hands over control —
+          built from source with transparent behavior and evidence-based development.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/mao2009/oss-3do-bios">View on GitHub</a>
+          <a class="btn btn-secondary" href="#getting-started">Get started</a>
+          <a class="btn btn-secondary" href="https://github.com/sponsors/mao2009">Sponsor</a>
+        </div>
+        <p class="note">Not an official manufacturer product. No proprietary BIOS, OS, or game data is included.</p>
+      </div>
+    </section>
+
+    <section class="section" id="about">
+      <div class="wrap">
+        <h2>What it is</h2>
+        <p>
+          <code>oss-3do-bios</code> implements the 3DO boot ROM as an independent open-source project.
+          The 3DO boot process is a two-stage design: the boot ROM initializes the machine, reads the CD,
+          loads the operating system mastered on the disc, and transfers control to it.
+          This project provides that boot ROM.
+        </p>
+        <p>
+          It does <strong>not</strong> contain Portfolio, does <strong>not</strong> provide an operating system,
+          and does <strong>not</strong> include proprietary BIOS/boot ROM or game data.
+          Compatibility is improving, but this is not yet a complete replacement for every use case.
+        </p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="features">
+      <div class="wrap">
+        <h2>Key features</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Built from source</h3>
+            <p>A 1 MiB boot ROM image built with standard ARM tools. Reproducible with a pinned toolchain.</p>
+          </div>
+          <div class="card">
+            <h3>CD boot flow</h3>
+            <p>XBUS/MEI transport, volume label parsing, RomTag parsing, component loading, and kernel handoff.</p>
+          </div>
+          <div class="card">
+            <h3>Open design</h3>
+            <p>MIT-licensed, readable source, and documented behavior. No proprietary BIOS code is copied.</p>
+          </div>
+          <div class="card">
+            <h3>Emulator-tested</h3>
+            <p>Verified on emulators with evidence-based status reporting. Real hardware remains unverified.</p>
+          </div>
+          <div class="card">
+            <h3>Homebrew-friendly</h3>
+            <p>No RSA signature gate by design. Signed discs, unsigned discs, and homebrew are accepted.</p>
+          </div>
+          <div class="card">
+            <h3>Kanji ROM tooling</h3>
+            <p>Open build tooling for an optional external Kanji ROM asset (Shinonome-based).</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="status">
+      <div class="wrap">
+        <h2>Development status</h2>
+        <p>Active development. The table below is a summary; see the status and compatibility docs for evidence and limits.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Item</th><th>Status</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>1 MiB ROM image build</td><td>Supported</td></tr>
+              <tr><td>CD-ROM transport / label / RomTag parsing</td><td>Supported (emulator-verified)</td></tr>
+              <tr><td>Component loading / kernel handoff</td><td>Supported</td></tr>
+              <tr><td>Splash logo display</td><td>Verified on 5DO</td></tr>
+              <tr><td>Disc OS boot to shell (5DO)</td><td>Verified</td></tr>
+              <tr><td>Commercial-content boot verification (5DO)</td><td>Observed (limited, evidence-based)</td></tr>
+              <tr><td>Commercial-content boot/FMV verification (Opera, unmodified base core)</td><td>Observed (limited, evidence-based)</td></tr>
+              <tr><td>Disc swap continuation</td><td>Not confirmed end-to-end</td></tr>
+              <tr><td>In-game save/load / NVRAM content</td><td>Not verified end-to-end (NVRAM image persistence across emulator runs observed)</td></tr>
+              <tr><td>RePlay3DO compatibility</td><td>Partial (blocking issue around XBUS interrupt/completion behavior)</td></tr>
+              <tr><td>Real hardware</td><td>Not verified (<code>HARDWARE_UNVERIFIED</code>)</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="note">No claim of full game compatibility, complete compatibility, or real-hardware operation.</p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="getting-started">
+      <div class="wrap">
+        <h2>Getting started</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Requirements</h3>
+            <p><code>arm-none-eabi-gcc</code> (binutils + newlib), <code>make</code>, <code>python3</code>.</p>
+          </div>
+          <div class="card">
+            <h3>Build</h3>
+            <pre><code>make</code></pre>
+            <p>Produces <code>build/oss-3do-bios.bin</code> (1 MiB).</p>
+          </div>
+          <div class="card">
+            <h3>Use</h3>
+            <p>Load <code>build/oss-3do-bios.bin</code> as the BIOS in a compatible emulator and boot a 3DO disc. No retail BIOS required.</p>
+          </div>
+        </div>
+        <p>See the <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/GETTING_STARTED.md">Getting Started guide</a> for details.</p>
+      </div>
+    </section>
+
+    <section class="section" id="compatibility">
+      <div class="wrap">
+        <h2>Compatibility</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Emulator</th><th>Status</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>5DO</td>
+                <td>Best current evidence</td>
+                <td>Disc OS boot and limited commercial-content boot verification observed. Some scenarios remain unverified.</td>
+              </tr>
+              <tr>
+                <td>Opera (opera-libretro)</td>
+                <td>Limited verification observed</td>
+                <td>Disc OS boot and limited commercial-content boot/FMV observed on an unmodified base core documented in STATUS.</td>
+              </tr>
+              <tr>
+                <td>RePlay3DO</td>
+                <td>Partial</td>
+                <td>Early OS startup progresses; a blocking issue remains around XBUS interrupt/completion behavior.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          Behavior differs by emulator/core version. Disc swap continuation and in-game save/load are not verified end-to-end.
+          NVRAM image persistence across emulator runs has been observed, but in-game save/load behavior/content was not verified.
+          See <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a>.
+        </p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="docs">
+      <div class="wrap">
+        <h2>Documentation</h2>
+        <ul class="doc-list">
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/README.md">README</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/GETTING_STARTED.md">Getting Started</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/FAQ.md">FAQ</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/STATUS.md">Status / Evidence</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/BOOT.md">Boot / Contract</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/KANJI.md">Kanji ROM</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/PRIVACY.md">Privacy / Publication Rules</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/PROVENANCE.md">Provenance</a></li>
+          <li><a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/INDEX.md">Documentation Index</a></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="downloads">
+      <div class="wrap">
+        <h2>Downloads</h2>
+        <p>
+          There are no prebuilt release binaries yet. Build the ROM from source:
+        </p>
+        <pre><code>git clone https://github.com/mao2009/oss-3do-bios.git
+cd oss-3do-bios
+make</code></pre>
+        <p class="note">The build produces <code>build/oss-3do-bios.bin</code> (1 MiB).</p>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="roadmap">
+      <div class="wrap">
+        <h2>Roadmap</h2>
+        <p>Direction (not commitments):</p>
+        <ul class="status-list">
+          <li>Improve emulator compatibility and boot reliability.</li>
+          <li>Investigate and document RePlay3DO blocking issues.</li>
+          <li>Continue evidence-based verification of disc swap, save/load, and NVRAM behavior.</li>
+          <li>Improve documentation and developer onboarding.</li>
+          <li>Evaluate real-hardware verification when feasible (<code>HARDWARE_UNVERIFIED</code> today).</li>
+        </ul>
+        <p class="note">Priorities may change based on evidence, maintainer capacity, and safety constraints.</p>
+      </div>
+    </section>
+
+    <section class="section" id="contributing">
+      <div class="wrap">
+        <h2>Contributing</h2>
+        <p>
+          Contributions are welcome. Please keep changes focused, evidence-based, and respectful of privacy/publication rules.
+        </p>
+        <ul class="status-list">
+          <li>Read the <a href="https://github.com/mao2009/oss-3do-bios/blob/main/CONTRIBUTING.md">Contributing guide</a>.</li>
+          <li>Check <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/STATUS.md">Status</a> and existing docs before opening work.</li>
+          <li>Do not include proprietary BIOS/OS code, game data, commercial game titles, or private media identifiers.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="sponsor">
+      <div class="wrap">
+        <h2>Support the project</h2>
+        <div class="sponsor-box">
+          <p>
+            If you find this project useful, you can support development through GitHub Sponsors.
+            Support helps sustain open-source development, compatibility improvements, verification,
+            and documentation maintenance.
+          </p>
+          <p>
+            <a class="btn btn-primary" href="https://github.com/sponsors/mao2009">Sponsor on GitHub</a>
+          </p>
+          <p class="note">Sponsorship does not guarantee specific features, timelines, or hardware support outcomes.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap">
+      <p><strong>oss-3do-bios</strong> — An independent, MIT-licensed boot ROM for the 3DO platform.</p>
+      <p>Not an official manufacturer product. No proprietary BIOS, OS, or game data included.</p>
+      <div class="footer-links">
+        <a href="https://github.com/mao2009/oss-3do-bios">GitHub</a>
+        <a href="https://github.com/mao2009/oss-3do-bios/blob/main/LICENSE">License (MIT)</a>
+        <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/PRIVACY.md">Privacy</a>
+        <a href="https://github.com/sponsors/mao2009">Sponsor</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

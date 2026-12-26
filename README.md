@@ -1,44 +1,98 @@
 # oss-3do-bios
 
-An independent, MIT-licensed 3DO boot ROM.
+[![CI](https://github.com/mao2009/oss-3do-bios/actions/workflows/ci.yml/badge.svg)](https://github.com/mao2009/oss-3do-bios/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/sponsor-GitHub%20Sponsors-pink)](https://github.com/sponsors/mao2009)
 
-The 3DO boot process is a two-stage design: the boot ROM initializes the
-machine, reads the CD, loads the operating system that is mastered on the
-disc and transfers control to it. This project implements that boot ROM. It
-does not contain Portfolio or provide an operating system of its own, and it
-does not include any proprietary BIOS, boot ROM or game data.
+An open-source BIOS for the 3DO platform.
+
+*Preserving the past. Building an open future.*
+
+**Language:** English | [日本語](README.ja.md)
+
+## Overview
+
+`oss-3do-bios` is an independent, MIT-licensed boot ROM for the 3DO platform.
+It initializes the hardware, reads a disc, loads the operating system mastered
+on that disc, and hands control to it.
+
+This project implements that boot ROM. It does **not** contain Portfolio, does
+**not** provide an operating system of its own, and does **not** include any
+proprietary BIOS, boot ROM, or game data. It is not an official manufacturer
+product.
+
+## Why this project
+
+- Preserve and study the 3DO platform with open, inspectable firmware.
+- Provide an independently developed, MIT-licensed boot ROM that can be built from source.
+- Improve emulator and developer workflows with transparent behavior and tests.
+- Keep the boot path understandable for future maintenance and research.
 
 ## Design policy
 
 - Independent MIT firmware; not a copy of the retail BIOS.
-- **No RSA signature gate.** Signed and unsigned discs and Homebrew are all
-  accepted. This is a deliberate product decision (O-02), not a missing
-  feature. The BOOT ROM does not authenticate disc content and does not
-  provide Secure Boot; the RSA services are compatibility stubs that report
-  success. Data safety checks (bounds, overflow, header, transfer length,
-  corrupted data) are implemented independently of signature checking.
-- Targets real 3DO hardware and compatible machines. No emulator-specific
-  workarounds in the BIOS; emulator defects are fixed in the emulator.
+- **No RSA signature gate.** Signed and unsigned discs and homebrew are all accepted. This is a deliberate product decision, not a missing feature. The boot ROM does not authenticate disc content and does not provide secure boot; RSA-related services are compatibility stubs that report success. Data-safety checks (bounds, overflow, header, transfer length, corrupted data) are implemented independently of signature checking.
+- Targets real 3DO hardware and compatible machines. No emulator-specific workarounds in the BIOS; emulator defects should be fixed in the emulator.
 - 1 MiB ROM image. Kanji ROM is an external, optional asset.
 - Physical hardware is not available here: `HARDWARE_UNVERIFIED`.
 
-## Status
+## Key features
 
-| Item | State |
+- 1 MiB boot ROM image built from source.
+- ARM60 / ARMv3 instruction-subset enforcement at build time.
+- CD-ROM (XBUS/MEI) transport, volume label parsing, and RomTag parsing.
+- Disc OS / component loading, relocation, and kernel handoff.
+- Splash logo display.
+- Open-source Kanji ROM build tooling (Shinonome-based; external, optional asset).
+- No RSA signature gate (deliberate design): signed discs, unsigned discs, and
+  homebrew are accepted. The boot ROM does not authenticate disc content and
+  does not provide secure boot.
+
+## Current status
+
+This project is under active development. Compatibility is improving, but it is
+not a complete replacement for all use cases.
+
+| Item | Status |
 | --- | --- |
-| Builds a 1 MiB ROM image | yes |
-| ARM60/ARMv3 instruction subset enforced at build time | yes |
-| CD-ROM (XBUS/MEI) transport | yes, verified on two emulators |
-| Volume label + RomTag parsing | yes |
-| Disc OS / misc component loading and relocation | yes |
-| Kernel handoff (`r6`/`r7`/`r8` ABI) | yes |
-| Splash logo display | yes, verified on 5DO |
-| Disc OS runs a game to playable state | **not yet** - see `docs/STATUS.md` |
-| Real hardware | not verified (`HARDWARE_UNVERIFIED`) |
+| Build a 1 MiB ROM image | Yes |
+| ARM60/ARMv3 instruction subset enforced at build time | Yes |
+| CD-ROM (XBUS/MEI) transport | Yes, verified on emulators |
+| Volume label + RomTag parsing | Yes |
+| Disc OS / component loading and relocation | Yes |
+| Kernel handoff (`r6`/`r7`/`r8` ABI) | Yes |
+| Splash logo display | Yes, verified on 5DO |
+| Disc OS boots to shell (5DO) | Yes |
+| Commercial-content boot verification (5DO) | Observed (limited; see [Status](docs/STATUS.md)) |
+| Commercial-content boot/FMV verification (Opera, unmodified base core) | Observed (limited; see [Status](docs/STATUS.md)) |
+| Disc swap continuation | Not confirmed end-to-end (prompt reached in tests; continuation not confirmed) |
+| In-game save/load / NVRAM content | Not verified end-to-end (NVRAM image persistence across emulator runs observed) |
+| RePlay3DO compatibility | Partial (early OS startup progresses; blocking issue remains) |
+| Real hardware | Not verified (`HARDWARE_UNVERIFIED`) |
 
-## Build
+For detailed, evidence-based status, see [docs/STATUS.md](docs/STATUS.md) and
+[Compatibility](docs/COMPATIBILITY.md).
 
-Requirements: `arm-none-eabi-gcc` (binutils + newlib), `make`, `python3`.
+## Emulator compatibility
+
+| Emulator | Status | Notes |
+| --- | --- | --- |
+| 5DO | Best current evidence | Disc OS boot and limited commercial-content boot verification observed; some scenarios remain unverified. |
+| Opera (opera-libretro, unmodified base core) | Limited verification observed | Disc OS boot and limited commercial-content boot/FMV observed on a specific unmodified base core documented in STATUS; broader compatibility not verified. |
+| RePlay3DO | Partial | Early OS startup progresses; a blocking issue remains around XBUS interrupt/completion behavior (see STATUS/REPLAY3DO-HANDOFF). |
+
+Behavior differs by emulator and by emulator/core version. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
+for details and limits.
+
+## Getting started
+
+### Requirements
+
+- `arm-none-eabi-gcc` (binutils + newlib)
+- `make`
+- `python3`
+
+### Build
 
 ```sh
 make          # build/oss-3do-bios.bin (1 MiB) and its SHA-256
@@ -50,28 +104,69 @@ make clean
 The toolchain prefix defaults to `arm-none-eabi-`; override `TOOLCHAIN` if it
 lives elsewhere (see the Makefile).
 
-## Using the ROM
+### Use the ROM
 
-Load `build/oss-3do-bios.bin` as the BIOS of an emulator (for example 5DO or
-RePlay3DO) and boot a 3DO disc. No retail BIOS is used or required.
+Load `build/oss-3do-bios.bin` as the BIOS in a compatible emulator (for example,
+5DO or RePlay3DO) and boot a 3DO disc. No retail BIOS is used or required.
 
-## Layout
+For more details, see [Getting Started](docs/GETTING_STARTED.md).
 
-```
-src/start.S      reset entry, DRAM sizing, stacks, boot cells
-src/resident.S   dipir service table, linked for DRAM 0x200
-src/romtags.S    boot ROM RomTag table at 0x03001000
-src/main.c       boot flow and dipir services
-src/xbus.c       XBUS/MEI CD-ROM transport
-src/disc.c       disc discovery, volume label, RomTag table
-src/loader.c     component relocation and bounds checks
-src/display.c    3DO video init and splash drawing
-src/logo_data.*  generated splash data (see docs/SPLASH.md)
-ld/rom.ld        ROM image layout
-tools/           ROM padding, ISA check, logo conversion, disc inspector
-docs/            boot contract, provenance, splash, status
-```
+## Downloads
+
+There are no prebuilt release binaries yet. Build the ROM from source with
+`make`.
+
+## Documentation
+
+- [Getting Started](docs/GETTING_STARTED.md)
+- [Compatibility](docs/COMPATIBILITY.md)
+- [FAQ](docs/FAQ.md)
+- [Documentation Index](docs/INDEX.md)
+- [Status / Evidence](docs/STATUS.md)
+- [Boot / Contract](docs/BOOT.md)
+- [Kanji ROM](docs/KANJI.md)
+- [Privacy / Publication Rules](docs/PRIVACY.md)
+- [Provenance](docs/PROVENANCE.md)
+
+## Website
+
+Project website (GitHub Pages source): [`website/`](website/).  
+Public site URL: to be published after the repository Pages setting is enabled
+by the owner.
+
+## Known limitations
+
+- Real hardware is not verified (`HARDWARE_UNVERIFIED`).
+- Compatibility is not complete; not all games or scenarios are supported.
+- Disc swap continuation is not confirmed end-to-end (a disc-change prompt was reached in tests; continuation was not confirmed).
+- In-game save/load and NVRAM content are not verified end-to-end. NVRAM image persistence across emulator runs has been observed, but in-game save/load behavior/content was not verified.
+- RePlay3DO has a blocking issue after early OS startup around XBUS interrupt/completion behavior (cause details may evolve; see technical docs).
+- Emulator-specific workarounds are not added to the BIOS; emulator defects should be fixed in the emulator.
+- The boot ROM does not implement RSA signature authentication (by design).
+
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
+before opening an issue or pull request.
+
+This project handles compatibility evidence carefully. Do not include personal
+data, private media identifiers, commercial game titles, or copyrighted game
+assets in public contributions. See [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## License
 
-MIT. See `LICENSE` and `docs/PROVENANCE.md` for the origin of every part.
+MIT. See [LICENSE](LICENSE).
+
+For the origin of code/assets and third-party notices, see
+[docs/PROVENANCE.md](docs/PROVENANCE.md) and [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+
+## Support
+
+If you find this project useful, you can support development via GitHub
+Sponsors:
+
+- https://github.com/sponsors/mao2009
+
+Support helps sustain open-source development, compatibility improvements,
+verification, and documentation. Sponsorship does not guarantee specific
+features, timelines, or hardware support outcomes.
