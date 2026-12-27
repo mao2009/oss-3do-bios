@@ -769,6 +769,7 @@ int xbus_attach(void)
 
     t = XBUS_TIMEOUT;
     while (!(XBUS_READ32(XBUS_SETEXPCTL) & EXPCTL_CPUHASXBUS)) {
+        display_logo_poll();
         if (!t--) {
             rc = -1;
             goto out;

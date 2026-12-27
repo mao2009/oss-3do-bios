@@ -118,6 +118,28 @@ static void test_mark_expired_stops_poll(void)
     assert(logo_timing_poll(&t, 200) == 0);
 }
 
+static void test_realistic_progression_wrap_only(void)
+{
+    LogoTiming t;
+
+    logo_timing_begin(&t, 200, 0);
+    assert(logo_timing_poll(&t, 210) == 0);
+    assert(t.frames == 0);
+    assert(logo_timing_poll(&t, 250) == 0);
+    assert(t.frames == 0);
+    assert(logo_timing_poll(&t, 260) == 0);
+    assert(t.frames == 0);
+    /* Wrap: VCNT restarted from a lower value. */
+    assert(logo_timing_poll(&t, 5) == 0);
+    assert(t.frames == 1);
+    /* No wrap: VCNT is increasing within the next field. */
+    assert(logo_timing_poll(&t, 100) == 0);
+    assert(t.frames == 1);
+    /* Second wrap. */
+    assert(logo_timing_poll(&t, 2) == 0);
+    assert(t.frames == 2);
+}
+
 int main(void)
 {
     test_targets();
@@ -128,6 +150,7 @@ int main(void)
     test_expiry_exact_ntsc();
     test_expiry_exact_pal();
     test_mark_expired_stops_poll();
+    test_realistic_progression_wrap_only();
     printf("ok\n");
     return 0;
 }
