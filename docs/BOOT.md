@@ -60,7 +60,9 @@ and 50 on PAL (`BOOT_TIMING`, selected at boot). The logo rectangle is
 blanked when that window elapses, independent of CD/boot readiness. Before
 handoff the ROM waits for both boot readiness and the logo window, then
 blanks the logo rectangle and transfers control. A bounded guard prevents a
-hang if VCNT does not advance.
+hang if VCNT does not advance. On a terminal boot failure the ROM halts
+without an extra blanking step, so the logo may remain visible if it halted
+before the ~1s window elapsed (existing behaviour preserved).
 
 ## 3. CD-ROM transport (XBUS/MEI)
 

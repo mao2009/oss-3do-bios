@@ -140,6 +140,81 @@ static void test_realistic_progression_wrap_only(void)
     assert(t.frames == 2);
 }
 
+static void test_rebegin_after_expiry(void)
+{
+    LogoTiming t;
+    uint32_t i;
+
+    logo_timing_begin(&t, 200, 0);
+    for (i = 1; i <= 60; i++)
+        (void)logo_timing_poll(&t, 200 - i);
+    assert(t.frames >= 60);
+    logo_timing_mark_expired(&t);
+    assert(t.expired == 1);
+
+    /* Re-begin (PAL this time): state resets and counting starts fresh. */
+    logo_timing_begin(&t, 100, 1);
+    assert(t.frames == 0);
+    assert(t.expired == 0);
+    assert(t.started == 1);
+    assert(t.target_frames == 50);
+
+    assert(logo_timing_poll(&t, 100) == 0);
+    assert(t.frames == 0);
+    assert(logo_timing_poll(&t, 50) == 0);
+    assert(t.frames == 1);
+}
+
+static void test_rebegin_midcount_resets(void)
+{
+    LogoTiming t;
+    uint32_t i;
+
+    logo_timing_begin(&t, 200, 0);
+    for (i = 1; i <= 30; i++)
+        (void)logo_timing_poll(&t, 200 - i);
+    assert(t.frames == 30);
+
+    /* Re-begin with a different timing target resets the counter. */
+    logo_timing_begin(&t, 50, 1);
+    assert(t.frames == 0);
+    assert(t.expired == 0);
+    assert(t.started == 1);
+    assert(t.target_frames == 50);
+}
+
+static void test_natural_expiry_poll_contract(void)
+{
+    LogoTiming t;
+    uint32_t i;
+
+    logo_timing_begin(&t, 200, 0);
+    for (i = 1; i < 60; i++) {
+        assert(logo_timing_poll(&t, 200 - i) == 0);
+    }
+    /* 60th wrap: reached, returns 1 but not marked expired by the header. */
+    assert(logo_timing_poll(&t, 200 - 60) == 1);
+    assert(t.frames == 60);
+    assert(t.expired == 0);
+
+    /* Further wrap poll: still returns 1 and frame count advances (raw header
+     * contract; the display layer marks expired after blanking). */
+    assert(logo_timing_poll(&t, 200 - 61) == 1);
+    assert(t.frames == 61);
+    assert(t.expired == 0);
+}
+
+static void test_wrap_from_max(void)
+{
+    LogoTiming t;
+
+    logo_timing_begin(&t, 0x7FFu, 0);
+    assert(logo_timing_poll(&t, 0x7FFu) == 0);
+    assert(t.frames == 0);
+    assert(logo_timing_poll(&t, 0) == 0);
+    assert(t.frames == 1);
+}
+
 int main(void)
 {
     test_targets();
@@ -151,6 +226,10 @@ int main(void)
     test_expiry_exact_pal();
     test_mark_expired_stops_poll();
     test_realistic_progression_wrap_only();
+    test_rebegin_after_expiry();
+    test_rebegin_midcount_resets();
+    test_natural_expiry_poll_contract();
+    test_wrap_from_max();
     printf("ok\n");
     return 0;
 }
