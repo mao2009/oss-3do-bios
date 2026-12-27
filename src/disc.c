@@ -4,6 +4,7 @@
 #include "hw.h"
 #include "log.h"
 #include "util.h"
+#include "display.h"
 
 /* Absolute-frame addressing: MEI uses frame + 75*second + 4500*minute with
  * no lead-in subtraction. */
@@ -49,10 +50,22 @@ int disc_range_ok(uint32_t first, uint32_t count)
 
 static void delay_50ms(void)
 {
-    /* ~50 ms at 15.75 scanline transitions per millisecond. */
-    volatile uint32_t n = 800000u;
+    /* Historical retry-pacing constant (not a calibrated 50 ms).  Poll the
+     * logo timer once per chunk (gap << one frame) so VCNT wraps are counted
+     * without stretching the delay. */
+    uint32_t chunks = 195u;
+    volatile uint32_t n;
+
+    while (chunks--) {
+        n = 4096u;
+        while (n--)
+            ;
+        display_logo_poll();
+    }
+    n = 800000u - 195u * 4096u; /* 1280 */
     while (n--)
         ;
+    display_logo_poll();
 }
 
 static int drive_status(uint32_t *status)

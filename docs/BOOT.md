@@ -54,8 +54,15 @@ pixels share one 32-bit word so all drawing uses word stores (the ARM60 has
 no halfword transfers). Video DMA is enabled in the documented safe scanline
 window (`10 <= VCNT < 13`), `VSCTXEN` first and `CLUTXEN` on the next field.
 
-The splash is drawn before CD boot and stays on screen until the disc OS
-takes over. No artificial delay is inserted.
+The splash is drawn before CD boot. The ROM starts an explicit ~1 s logo
+window at the start of drawing the splash, counted as 60 VCNT wraps on NTSC
+and 50 on PAL (`BOOT_TIMING`, selected at boot). The logo rectangle is
+blanked when that window elapses, independent of CD/boot readiness. Before
+handoff the ROM waits for both boot readiness and the logo window, then
+blanks the logo rectangle and transfers control. A bounded guard prevents a
+hang if VCNT does not advance. On a terminal boot failure the ROM halts
+without an extra blanking step, so the logo may remain visible if it halted
+before the ~1s window elapsed (existing behaviour preserved).
 
 ## 3. CD-ROM transport (XBUS/MEI)
 

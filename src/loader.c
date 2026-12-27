@@ -4,6 +4,7 @@
 #include "hw.h"
 #include "log.h"
 #include "util.h"
+#include "display.h"
 
 #define LOADER_MIN_DEST 0x00010000u
 #define COMPONENT_PRELUDE 8u
@@ -92,6 +93,7 @@ int component_load(uint32_t table_block, const RomTag *tag, uint32_t dram_size,
                 log_str("\n");
                 return -1;
             }
+            display_logo_poll();
         }
     }
 

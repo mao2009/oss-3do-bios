@@ -259,6 +259,7 @@ void boot_main(uint32_t dram_size)
     timer_init();
 
     display_init(dram_size);
+    display_logo_begin(BOOT_TIMING);
     display_draw_logo();
 
     adbio = REG32(CLIO_ADBIO);
@@ -366,6 +367,7 @@ void boot_main(uint32_t dram_size)
         r7 = LABEL_COPY_ADDR;
     }
 
+    display_logo_finish();
     log_str("handoff\n");
     rom_handoff(r6, r7, misc_addr, kernel_addr);
 }
