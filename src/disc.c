@@ -4,6 +4,7 @@
 #include "hw.h"
 #include "log.h"
 #include "util.h"
+#include "display.h"
 
 /* Absolute-frame addressing: MEI uses frame + 75*second + 4500*minute with
  * no lead-in subtraction. */
@@ -51,8 +52,9 @@ static void delay_50ms(void)
 {
     /* ~50 ms at 15.75 scanline transitions per millisecond. */
     volatile uint32_t n = 800000u;
-    while (n--)
-        ;
+    while (n--) {
+        display_logo_poll();
+    }
 }
 
 static int drive_status(uint32_t *status)

@@ -5,6 +5,7 @@
 #include "hw.h"
 #include "log.h"
 #include "util.h"
+#include "display.h"
 
 /* Implemented in start.S: CLIO reset that clears the DIPIR latch and resumes
  * here through the reset vector's warm-resume contract. */
@@ -635,6 +636,7 @@ static int xbus_wait_poll(uint32_t mask, uint32_t *poll)
     while (xbus_budget) {
         uint32_t v = XBUS_READ32(XBUS_POLL);
         xbus_budget--;
+        display_logo_poll();
         if (v & mask) {
             if (poll)
                 *poll = v;

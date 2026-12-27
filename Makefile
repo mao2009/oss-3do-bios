@@ -46,6 +46,7 @@ TEST_BIN2 := $(BUILD)/test_mei_reply
 TEST_BIN3 := $(BUILD)/test_loader
 TEST_BIN4 := $(BUILD)/test_xbus
 TEST_BIN5 := $(BUILD)/test_dipir
+TEST_BIN6 := $(BUILD)/test_display_timing
 
 $(TEST_BIN): tests/host/test_disc_parse.c src/disc_parse.c src/disc_parse.h src/util.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
@@ -72,6 +73,12 @@ $(TEST_BIN5): tests/host/test_dipir.c src/dipir.c src/dipir.h | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
 	    tests/host/test_dipir.c src/dipir.c -o $@
 
+# The logo timing helper is a pure header; the test exercises the VCNT wrap
+# counting contract without hardware.
+$(TEST_BIN6): tests/host/test_display_timing.c src/display_timing.h | $(BUILD)
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O2 \
+	    tests/host/test_display_timing.c -o $@
+
 test: test-host test-rom test-privacy test-compare-runs test-homebrew-disc test-biosdevkit-gate test-biosdevkit test-warm-resume-mutation
 test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
@@ -92,11 +99,15 @@ test-sanitize: | $(BUILD)
 	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
 	    -fsanitize=address,undefined -fno-omit-frame-pointer \
 	    tests/host/test_dipir.c src/dipir.c -o $(BUILD)/test_dipir_san
+	$(HOSTCC) -std=c11 -Wall -Wextra -Werror -Isrc -O1 -g \
+	    -fsanitize=address,undefined -fno-omit-frame-pointer \
+	    tests/host/test_display_timing.c -o $(BUILD)/test_display_timing_san
 	./$(BUILD)/test_san
 	./$(BUILD)/test_mei_san
 	./$(BUILD)/test_loader_san
 	./$(BUILD)/test_xbus_san
 	./$(BUILD)/test_dipir_san
+	./$(BUILD)/test_display_timing_san
 	./$(BUILD)/fuzz_san
 
 test-warm-resume:
@@ -108,11 +119,12 @@ test-warm-resume-mutation:
 test-compare-runs:
 	python3 -m unittest tools/test_compare_runs.py
 
-test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus $(TEST_BIN5) test-warm-resume test-warm-resume-mutation
+test-host: $(TEST_BIN) $(TEST_BIN2) $(TEST_BIN3) test-xbus $(TEST_BIN5) $(TEST_BIN6) test-warm-resume test-warm-resume-mutation
 	./$(TEST_BIN)
 	./$(TEST_BIN2)
 	./$(TEST_BIN3)
 	./$(TEST_BIN5)
+	./$(TEST_BIN6)
 
 test-xbus: $(TEST_BIN4)
 	./$(TEST_BIN4)

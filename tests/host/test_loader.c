@@ -38,6 +38,10 @@ int xbus_read_block(uint32_t block, void *dst)
     return 0;
 }
 
+/* Stub: logo polling is a no-op in this host test. */
+void display_logo_poll(void) {}
+
+
 void log_str(const char *s) { (void)s; }
 void log_hex(uint32_t v) { (void)v; }
 void log_char(char c) { (void)c; }

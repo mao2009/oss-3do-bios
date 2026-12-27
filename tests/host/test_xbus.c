@@ -382,6 +382,8 @@ static void fake_write(uintptr_t addr, uint32_t v)
 #define XBUS_TIMEOUT 4096u
 /* The whole-transfer budget must cover a full 2048-byte sector. */
 #define XBUS_TRANSFER_TIMEOUT 16384u
+/* Stub: logo polling is a no-op in this host test. */
+void display_logo_poll(void) {}
 #include "../../src/xbus.c"
 
 /* ---- firmware-side stubs --------------------------------------------- */
