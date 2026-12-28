@@ -43,7 +43,7 @@ data being included. It is not an official manufacturer product.
 - CD-ROM (XBUS/MEI) transport, volume label parsing, and RomTag parsing.
 - Disc OS / component loading, relocation, and kernel handoff.
 - Splash logo display.
-- Multi-disc game support with verified disc swapping and persistent NVRAM.
+- Multi-disc game support with verified disc swapping (after an emulator reset) and persistent NVRAM.
 - Open-source Kanji ROM build tooling (Shinonome-based; external, optional asset).
 - No RSA signature gate (deliberate design): signed discs, unsigned discs, and
   homebrew are accepted. The boot ROM does not authenticate disc content and
@@ -139,7 +139,7 @@ by the owner.
 
 - Real hardware is not verified (`HARDWARE_UNVERIFIED`).
 - Compatibility is not complete; not all games or scenarios are supported.
-- Multi-disc game support has been verified on supported emulators, including disc swapping (Disc 1 to Disc 2, and Disc 2 standalone boot) and continued operation after an emulator reset. Persistent NVRAM and in-game save/load have also been verified. This has Owner manual practical acceptance in the Phase 3 record (see docs/CD_BOOT_COMPAT_PHASE3.md); automated evidence remains partial and no exhaustive guarantee is claimed. It was not re-verified end-to-end on the current ROM in the latest verification round. Seamless disc swapping without a reset is not claimed; the reset is provided by the emulator (automatic in Opera, manual in 5DO), not by the BIOS alone. Disc swapping behavior may depend on the emulator. Compatibility with all multi-disc titles and original hardware has not been established.
+- Multi-disc game support has been verified on supported emulators, including disc swapping (Disc 1 to Disc 2, and Disc 2 standalone boot) and continued operation after an emulator reset. Persistent NVRAM and in-game save/load have also been verified. This has Owner manual practical acceptance in the Phase 3 record (see docs/CD_BOOT_COMPAT_PHASE3.md); automated evidence remains partial and no exhaustive guarantee is claimed. It was not re-verified end-to-end on the current ROM in the latest verification round. Seamless disc swapping without a reset is not claimed; the reset is provided by the emulator (automatic in Opera, manual in 5DO; not verified on RePlay3DO), not by the BIOS alone. Disc swapping behavior may depend on the emulator. Compatibility with all multi-disc titles and original hardware has not been established.
 - RePlay3DO has a blocking issue after early OS startup around XBUS interrupt/completion behavior (cause details may evolve; see technical docs).
 - Emulator-specific workarounds are not added to the BIOS; emulator defects should be fixed in the emulator.
 - The boot ROM does not implement RSA signature authentication (by design).
