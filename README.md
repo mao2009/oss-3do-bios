@@ -43,7 +43,7 @@ data being included. It is not an official manufacturer product.
 - CD-ROM (XBUS/MEI) transport, volume label parsing, and RomTag parsing.
 - Disc OS / component loading, relocation, and kernel handoff.
 - Splash logo display.
-- Multi-disc game support with verified disc swapping (after an emulator reset) and persistent NVRAM.
+- Multi-disc game support: disc swap followed by an emulator-provided reset can continue in recorded scenarios (not seamless without reset); persistent NVRAM.
 - Open-source Kanji ROM build tooling (Shinonome-based; external, optional asset).
 - No RSA signature gate (deliberate design): signed discs, unsigned discs, and
   homebrew are accepted. The boot ROM does not authenticate disc content and
@@ -66,7 +66,7 @@ not a complete replacement for all use cases.
 | Disc OS boots to shell (5DO) | Yes |
 | Commercial-content boot verification (5DO) | Observed (limited; see [Status](docs/STATUS.md)) |
 | Commercial-content boot/FMV verification (Opera, unmodified base core) | Observed (limited; see [Status](docs/STATUS.md)) |
-| Multi-disc support / disc swap continuation | Owner-verified historically (manual practical acceptance, Phase 3); automated evidence partial; not re-verified end-to-end on the current ROM in the latest round. Seamless swap without reset is not claimed. |
+| Multi-disc support / disc swap continuation | Owner-verified historically (manual practical acceptance, Phase 3); automated evidence partial. Re-verified on latest main OSS BIOS (7bf65d6) for limited scenarios: 5DO 1.27.0 swap-without-reset stayed at prompt (no continuation); 5DO segmented process restart with preserved NVRAM showed continuation-like behavior; Opera fork (`mao2009/opera-libretro` ff400465, PR #21 auto-reset) auto-reset on disc change was observed but continuation after auto-reset was not observed in this run; upstream `libretro/opera-libretro` ad9d717 has no disc-control auto-reset. Seamless swap without reset is not claimed. |
 | In-game save/load / NVRAM content | Owner-verified historically (manual practical acceptance, Phase 3); automated evidence partial (NVRAM persistence across emulator runs observed) |
 | RePlay3DO compatibility | Partial (early OS startup progresses; blocking issue remains) |
 | Real hardware | Not verified (`HARDWARE_UNVERIFIED`) |
@@ -82,7 +82,7 @@ For detailed, evidence-based status, see [docs/STATUS.md](docs/STATUS.md) and
 | Opera (opera-libretro, unmodified base core) | Limited verification observed | Disc OS boot and limited commercial-content boot/FMV observed on a specific unmodified base core documented in STATUS; broader compatibility not verified. |
 | RePlay3DO | Partial | Early OS startup progresses; a blocking issue remains around XBUS interrupt/completion behavior (see STATUS/REPLAY3DO-HANDOFF). |
 
-Behavior differs by emulator and by emulator/core version. Multi-disc continuation after a disc swap requires an emulator-provided reset (automatic in Opera, manual in 5DO; not verified on RePlay3DO). See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
+Behavior differs by emulator and by emulator/core version. Multi-disc continuation after a disc swap requires an emulator-provided reset. In this round, auto-reset on disc change was observed in the `mao2009/opera-libretro` fork (PR #21, ff400465), while upstream `libretro/opera-libretro` (ad9d717) does not contain that auto-reset. 5DO 1.27.0 CLI did not auto-reset on swap and has no in-session manual reset CLI command; only a segmented process restart with preserved NVRAM was observed. Not verified on RePlay3DO. See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md)
 for details and limits.
 
 ## Getting started
@@ -139,7 +139,7 @@ by the owner.
 
 - Real hardware is not verified (`HARDWARE_UNVERIFIED`).
 - Compatibility is not complete; not all games or scenarios are supported.
-- Multi-disc game support has been verified on supported emulators, including disc swapping (Disc 1 to Disc 2, and Disc 2 standalone boot) and continued operation after an emulator reset. Persistent NVRAM and in-game save/load have also been verified. This has Owner manual practical acceptance in the Phase 3 record (see docs/CD_BOOT_COMPAT_PHASE3.md); automated evidence remains partial and no exhaustive guarantee is claimed. It was not re-verified end-to-end on the current ROM in the latest verification round. Seamless disc swapping without a reset is not claimed; the reset is provided by the emulator (automatic in Opera, manual in 5DO; not verified on RePlay3DO), not by the BIOS alone. Disc swapping behavior may depend on the emulator. Compatibility with all multi-disc titles and original hardware has not been established.
+- Multi-disc game support has Owner manual practical acceptance (Phase 3, see docs/CD_BOOT_COMPAT_PHASE3.md); automated evidence remains partial and no exhaustive guarantee is claimed. Latest-main-OSS-BIOS (7bf65d6) limited re-verification: 5DO 1.27.0 swap (disc replaced, no reset) stayed at the disc-change prompt; a segmented 5DO process restart with preserved NVRAM showed continuation-like behavior (not an in-session manual reset; 5DO CLI has no in-session reset command). `mao2009/opera-libretro` fork (PR #21, ff400465) auto-reset on disc change was observed, but continuation after auto-reset was not observed in this run; upstream `libretro/opera-libretro` ad9d717 does not contain that auto-reset. Order is: swap disc first, then emulator reset, then continuation/resume. Seamless disc swapping without a reset is not claimed; reset is emulator-provided, not BIOS-provided. Not verified on RePlay3DO/original hardware.
 - RePlay3DO has a blocking issue after early OS startup around XBUS interrupt/completion behavior (cause details may evolve; see technical docs).
 - Emulator-specific workarounds are not added to the BIOS; emulator defects should be fixed in the emulator.
 - The boot ROM does not implement RSA signature authentication (by design).
