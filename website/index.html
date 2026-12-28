@@ -89,6 +89,10 @@
             <p>No RSA signature gate by design. Signed discs, unsigned discs, and homebrew are accepted.</p>
           </div>
           <div class="card">
+            <h3>Multi-disc support</h3>
+            <p>Multi-disc game support with verified disc swapping and persistent NVRAM.</p>
+          </div>
+          <div class="card">
             <h3>Kanji ROM tooling</h3>
             <p>Open build tooling for an optional external Kanji ROM asset (Shinonome-based).</p>
           </div>
@@ -113,8 +117,8 @@
               <tr><td>Disc OS boot to shell (5DO)</td><td>Verified</td></tr>
               <tr><td>Commercial-content boot verification (5DO)</td><td>Observed (limited, evidence-based)</td></tr>
               <tr><td>Commercial-content boot/FMV verification (Opera, unmodified base core)</td><td>Observed (limited, evidence-based)</td></tr>
-              <tr><td>Disc swap continuation</td><td>Owner-verified historically (Phase 3 manual acceptance); automated evidence partial; not re-verified on current ROM</td></tr>
-              <tr><td>In-game save/load / NVRAM content</td><td>Owner-verified historically (Phase 3 manual acceptance); automated evidence partial (NVRAM persistence across runs observed)</td></tr>
+              <tr><td>Multi-disc support / disc swap continuation</td><td>Owner-verified historically (Phase 3 manual acceptance); automated evidence partial; not re-verified end-to-end on current ROM. Seamless swap without reset is not claimed.</td></tr>
+              <tr><td>In-game save/load / NVRAM persistence</td><td>Owner-verified historically (Phase 3 manual acceptance); automated evidence partial (NVRAM persistence across runs observed)</td></tr>
               <tr><td>RePlay3DO compatibility</td><td>Partial (blocking issue around XBUS interrupt/completion behavior)</td></tr>
               <tr><td>Real hardware</td><td>Not verified (<code>HARDWARE_UNVERIFIED</code>)</td></tr>
             </tbody>
@@ -174,7 +178,7 @@
           </table>
         </div>
         <p>
-          Behavior differs by emulator/core version. Disc swap continuation and in-game save/load have Owner manual practical acceptance in the Phase 3 record; automated evidence remains partial and no exhaustive guarantee is claimed.
+          Behavior differs by emulator/core version. Multi-disc disc swap continuation and in-game save/load have Owner manual practical acceptance in the Phase 3 record; automated evidence remains partial and no exhaustive guarantee is claimed. Continuation after swap requires an emulator-provided reset (automatic in Opera, manual in 5DO; not verified on RePlay3DO), not the BIOS alone; seamless swap without reset is not claimed.
           See <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a>.
         </p>
       </div>

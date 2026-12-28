@@ -38,13 +38,27 @@ The boot ROM intentionally does not enforce RSA signature checks. Signed discs,
 unsigned discs, and homebrew are accepted by design. This is not a secure-boot
 feature.
 
-## Is disc swap / save / load supported?
+## Is multi-disc support / disc swap / save / load supported?
 
-Owner manual practical acceptance for save/load, disc swap, and NVRAM
-persistence is recorded in [CD Boot Compatibility Phase 3](CD_BOOT_COMPAT_PHASE3.md)
-(CR-CD-36); automated evidence remains PARTIALLY_VERIFIED and no exhaustive
-guarantee is claimed. These flows were not re-verified end-to-end on the
-current ROM in the latest round. See [COMPATIBILITY.md](COMPATIBILITY.md).
+Multi-disc game support has been verified on supported emulators, including
+disc swapping (Disc 1 to Disc 2, and Disc 2 standalone boot) and continued
+operation after an emulator reset. Persistent NVRAM and in-game save/load have
+also been verified.
+
+The reset is provided by the emulator, not by the BIOS alone: automatic in
+Opera (opera-libretro) on media change, and manual in 5DO after swap. This has
+not been verified on RePlay3DO.
+
+Owner manual practical acceptance is recorded in
+[CD Boot Compatibility Phase 3](CD_BOOT_COMPAT_PHASE3.md) (CR-CD-36,
+HUMAN_VERIFIED). Automated evidence remains PARTIALLY_VERIFIED and no
+exhaustive guarantee is claimed. These flows were not re-verified end-to-end on
+the current ROM in the latest round.
+
+Disc swapping behavior may depend on the emulator. Seamless disc swapping
+without a reset is not claimed or guaranteed. Compatibility with all
+multi-disc titles and original hardware has not been established. See
+[COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Where can I download a ROM?
 
