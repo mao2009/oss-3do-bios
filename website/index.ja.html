@@ -87,6 +87,10 @@
             <p>RSA署名ゲートは設計上実装しません。署名済み/未署名ディスク、homebrew を受け入れます。</p>
           </div>
           <div class="card">
+            <h3>マルチディスク対応</h3>
+            <p>マルチディスクは部分的に検証済み: ディスク交換 → エミュレーター提供のリセット → 継続/再開。リセットなしのシームレス交換は主張しません。</p>
+          </div>
+          <div class="card">
             <h3>漢字ROMツール</h3>
             <p>任意の外部漢字ROMアセット（Shinonomeベース）を扱うためのオープンなビルド基盤。</p>
           </div>
@@ -111,8 +115,8 @@
               <tr><td>ディスクOSのシェル起動（5DO）</td><td>確認済み</td></tr>
               <tr><td>市販コンテンツ起動の検証（5DO）</td><td>限定的に確認（証拠ベース）</td></tr>
               <tr><td>市販コンテンツ起動/FMVの検証（Opera、非改変ベースコア）</td><td>限定的に確認（証拠ベース）</td></tr>
-              <tr><td>ディスク交換後の継続</td><td>過去にOwner手動で実用受入（Phase 3）。自動証拠は部分的で現在のROMでは再検証未実施</td></tr>
-              <tr><td>ゲーム内セーブ/ロード・NVRAM内容</td><td>過去にOwner手動で実用受入（Phase 3）。自動証拠は部分的（実行をまたぐNVRAM保持は観測）</td></tr>
+              <tr><td>マルチディスク対応 / ディスク交換後の継続</td><td>過去にOwner手動で実用受入（Phase 3）。自動証拠は部分的。最新main OSS BIOS（7bf65d6）で限定再検証。5DO 1.27.0: 交換のみ（リセットなし）ではプロンプトで停止。NVRAM保持の分割プロセス再起動では継続らしき挙動。<code>mao2009/opera-libretro</code> fork（PR #21, ff400465）で自動リセットを観測したが自動リセット後の継続はこの回未確認。upstream <code>libretro/opera-libretro</code>（ad9d717）にはその自動リセットなし。シームレス交換は主張しない。</td></tr>
+              <tr><td>ゲーム内セーブ/ロード・NVRAM保持</td><td>過去にOwner手動で実用受入（Phase 3）。自動証拠は部分的（実行をまたぐNVRAM保持は観測）</td></tr>
               <tr><td>RePlay3DO互換性</td><td>一部対応（XBUS割り込み/完了挙動まわりに阻害要因あり）</td></tr>
               <tr><td>実機</td><td>未検証（<code>HARDWARE_UNVERIFIED</code>）</td></tr>
             </tbody>
@@ -172,7 +176,8 @@
           </table>
         </div>
         <p>
-          挙動はエミュレーター/コアの版によって異なります。ディスク交換後の継続とゲーム内セーブ/ロードについてはPhase 3の記録でOwner手動の実用受入があります。自動証拠は部分的であり、網羅的な保証は主張しません。
+          挙動はエミュレーター/コアの版によって異なります。順序は「ディスク交換 → エミュレーター提供のリセット → 継続/再開」。交換時の自動リセットは <code>mao2009/opera-libretro</code> fork（PR #21, ff400465）で観測され、upstream <code>libretro/opera-libretro</code>（ad9d717）には含まれません。5DO 1.27.0 CLI にはセッション内手動リセットコマンドがなく、NVRAM保持の分割プロセス再起動のみを観測しました。リセットなしのシームレス交換は主張しません。
+          Ownerはマルチディスクのディスク交換についても手動テストを行い、テストした範囲では問題は報告されなかった（手順・エミュレーター/版・リセットの有無や関与・タイトル数は記録されていない）。
           <a href="https://github.com/mao2009/oss-3do-bios/blob/main/docs/COMPATIBILITY.md">Compatibility details</a> を参照してください。
         </p>
       </div>
