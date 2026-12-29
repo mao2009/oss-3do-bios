@@ -46,6 +46,8 @@ Latest-main-OSS-BIOS (7bf65d6) limited re-verification (this round): 5DO 1.27.0 
 
 Owner manual practical acceptance is recorded in [CD Boot Compatibility Phase 3](CD_BOOT_COMPAT_PHASE3.md) (CR-CD-36, HUMAN_VERIFIED, historical). Automated evidence remains PARTIALLY_VERIFIED and no exhaustive guarantee is claimed.
 
+The Owner has also manually tested multi-disc disc swapping and reported no issues within the tested scope (procedure, emulator/version, reset involvement, and title count not recorded).
+
 Disc swapping behavior may depend on the emulator. Not verified on RePlay3DO or original hardware. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Where can I download a ROM?
