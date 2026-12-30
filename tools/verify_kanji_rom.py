@@ -11,6 +11,10 @@ in the converter or builder cannot rubber-stamp itself.
 
 Layout reimplemented here (from kanji-rom-builder/src/main.rs):
 
+* A synthetic public-layout DiscLabel at 0x00..0x84 and four 128-byte
+  directory pages at the ROM tail describe `System/Graphics/Fonts/Kanji16.4`;
+  the file avatar points to the unchanged JFNT chunk at 0x84. The standard
+  tree contains no media-derived identifiers or bytes.
 * ROM size 1 MiB; JFNT chunk at 0x84; half-width bitmaps at 0x108
   (``HALF_START = CHUNK_START + 0x84``), 159 slots x 64 bytes;
   full-width bitmaps at 0x28C8 (``FULL_START = CHUNK_START + 0x2844``),
@@ -47,9 +51,12 @@ Checks (all failures are collected and printed by name; exit 1 if any):
 4. ROM side: for every expected stored glyph (full minus those with
    no slot, e.g. ku84 ten5/ten6; all used half glyphs) the ROM slot
    bytes must equal the 4bpp expansion of the source bitmap.
-5. Slot hygiene: every slot not in the expected-stored set (reserved
+5. ROM2 filesystem: verify the exact DiscLabel geometry, synthetic IDs,
+   directory headers/records, generic path, flags, page links, file size/avatar,
+   bounds, and zero-filled unallocated tail.
+6. Slot hygiene: every slot not in the expected-stored set (reserved
    half slot 95 / code 0xA0, ku47 ten64..94 reserved slots, unassigned
-   cells, ...) must be all zero.  ROM size must be exactly 1048576.
+   cells, ...) must be all zero. ROM size must be exactly 1048576.
 
 The ROM copyright/provenance string is reported for information only;
 its correctness per source is covered by the builder's own tests.
@@ -423,46 +430,82 @@ def parse_bdf(path: Path, failures: list[str]) -> list[BdfGlyph]:
     return glyphs
 
 
-def classify_prefix(prefix: bytes) -> str:
-    """Classify the first 0x84-byte prefix of the ROM (before JFNT chunk).
+def verify_standard_rom2_filesystem(rom: bytes, failures: list[str]) -> None:
+    """Verify the synthetic public-layout DiscLabel and font file tree."""
+    if len(rom) != ROM_SIZE:
+        return  # The caller already reports the size error; avoid short reads.
 
-    Returns one of:
-      - "ZERO": all zero bytes (official headerless image, no management header).
-      - "EXPERIMENTAL_MGMT": matches the experimental management-header signature
-        (sync words at 0x00..0x04, sync word at 0x04..0x08, 'rom2' tag at 0x28..0x2C,
-        everything else zero; CR11-09/10/14). This is the candidate experimental image.
-      - "SYNC_ONLY": only sync-word bytes present (0x00/0x04), missing 'rom2' tag;
-        insufficient for strict --strict-shinonome under official expectations.
-      - "GARBAGE": any non-zero byte outside the expected fields or unexpected content.
-    """
-    if len(prefix) < 0x28:
-        # No room for rom2 tag; treat as ZERO unless there are non-zero bytes in prefix
-        if any(b != 0 for b in prefix):
-            return "GARBAGE"
-        return "ZERO"
+    def u32(offset: int) -> int:
+        return int.from_bytes(rom[offset:offset + 4], "big")
 
-    # All zero bytes -> official headerless image
-    if not any(prefix):
-        return "ZERO"
+    def check_u32(offset: int, expected: int, field: str) -> None:
+        got = u32(offset)
+        if got != expected:
+            failures.append(f"[filesystem] {field}: got 0x{got:X}, expected 0x{expected:X}")
 
-    # Check sync words
-    has_sync_u32_0x00 = prefix[0x00:0x04] == (0x015A5A5A).to_bytes(4, "big")
-    has_sync_u32_0x04 = prefix[0x04:0x08] == (0x5A5A0100).to_bytes(4, "big")
+    # Public Portfolio OS DiscLabel layout (132 bytes, immediately before JFNT).
+    if rom[0] != 1:
+        failures.append("[filesystem] DiscLabel record type must be 1")
+    if rom[1:6] != bytes([0x5A] * 5):
+        failures.append("[filesystem] DiscLabel volume sync bytes mismatch")
+    if rom[6] != 1:
+        failures.append("[filesystem] DiscLabel structure version mismatch")
+    if rom[7] != 0:
+        failures.append("[filesystem] DiscLabel flags must be zero")
+    if any(rom[8:40]):
+        failures.append("[filesystem] DiscLabel commentary must be zero-filled")
+    if rom[40:72] != b"ROM2" + bytes(28):
+        failures.append("[filesystem] volume identifier must be padded generic ROM2")
+    check_u32(72, 0x524F4D32, "volume unique identifier")
+    check_u32(76, 1, "volume block size")
+    check_u32(80, ROM_SIZE, "volume block count")
+    check_u32(84, 0x524F4F54, "root unique identifier")
+    check_u32(88, 1, "root directory block count")
+    check_u32(92, 128, "root directory block size")
+    check_u32(96, 0, "root directory last avatar index")
 
-    # Check rom2 tag: all zero (sync-only) or exact "rom2"
-    tag = prefix[0x28:0x2C]
-    tag_ok = tag == b"rom2" or not any(tag)
+    page_size = 128
+    page_count = 4
+    directory_count = 3
+    page_start = ROM_SIZE - page_size * page_count
+    chunk_end = CHUNK_START + CHUNK_SIZE
+    if page_start < chunk_end or page_start + page_size * page_count > ROM_SIZE:
+        failures.append("[filesystem] directory pages overlap JFNT or exceed ROM bounds")
+        return
+    check_u32(100, page_start, "root directory avatar 0")
+    for avatar in range(1, 8):
+        check_u32(100 + avatar * 4, page_start, f"root avatar {avatar}")
+    if any(rom[chunk_end:page_start]):
+        failures.append("[filesystem] nonzero bytes in unallocated ROM tail before directory pages")
 
-    # Everything between 0x08..0x28 and from 0x2C onward must be zero
-    middle_zero = not any(prefix[0x08:0x28])
-    tail_zero = not any(prefix[0x2C:])
-
-    if has_sync_u32_0x00 and has_sync_u32_0x04 and middle_zero and tail_zero:
-        if tag_ok:
-            if tag == b"rom2":
-                return "EXPERIMENTAL_MGMT"
-            return "SYNC_ONLY"
-    return "GARBAGE"
+    names = (b"System", b"Graphics", b"Fonts", b"Kanji16.4")
+    unique_ids = (0x53595354, 0x47524150, 0x464F4E54, 0x4A464E54)
+    for page in range(page_count):
+        page_off = page_start + page * page_size
+        if u32(page_off) != 0xFFFFFFFF or u32(page_off + 4) != 0xFFFFFFFF:
+            failures.append(f"[filesystem] page {page} next/prev block must be -1")
+        check_u32(page_off + 8, 0, f"page {page} flags")
+        check_u32(page_off + 12, 92, f"page {page} first-free byte")
+        check_u32(page_off + 16, 20, f"page {page} first-entry offset")
+        record = page_off + 20
+        is_directory = page < directory_count
+        expected_flags = 0xC0000007 if is_directory else 0xC0000002
+        check_u32(record, expected_flags, f"page {page} record flags")
+        check_u32(record + 4, unique_ids[page], f"page {page} unique identifier")
+        check_u32(record + 8, 0x2A646972 if is_directory else 0, f"page {page} file type")
+        check_u32(record + 12, 128 if is_directory else 1, f"page {page} block size")
+        check_u32(record + 16, 128 if is_directory else CHUNK_SIZE, f"page {page} byte count")
+        check_u32(record + 20, 1 if is_directory else CHUNK_SIZE, f"page {page} block count")
+        check_u32(record + 24, 1, f"page {page} burst")
+        check_u32(record + 28, 0, f"page {page} gap")
+        expected_name = names[page] + bytes(32 - len(names[page]))
+        if rom[record + 32:record + 64] != expected_name:
+            failures.append(f"[filesystem] page {page} name mismatch")
+        check_u32(record + 64, 0, f"page {page} last avatar index")
+        expected_avatar = page_start + (page + 1) * page_size if is_directory else CHUNK_START
+        check_u32(record + 68, expected_avatar, f"page {page} avatar 0")
+        if any(rom[record + 72:page_off + page_size]):
+            failures.append(f"[filesystem] page {page} unused bytes must be zero")
 
 
 def verify_jfnt_header(rom: bytes, failures: list[str], strict: bool) -> str:
@@ -506,27 +549,9 @@ def verify_jfnt_header(rom: bytes, failures: list[str], strict: bool) -> str:
         failures.append("[jfnt] chunk extends beyond ROM size")
     if off_c >= chunk_size:
         failures.append("[jfnt] offsetCopyright outside chunk")
-    # Prefix before the chunk: either all zero (official image) or
-    # exactly the experimental management-header signature
-    # (sync words + "rom2" tag, everything else zero; CR10-06).
-    prefix = rom[:CHUNK_START]
-    kind = classify_prefix(prefix)
-
-    if kind == "GARBAGE":
-        failures.append("[jfnt] garbage bytes before JFNT chunk (0x00..0x84)")
-    if strict and kind != "ZERO":
-        msg = f"[jfnt] strict mode rejects {kind} prefix (0x00..0x84); "
-        if kind == "EXPERIMENTAL_MGMT":
-            msg += " experimental management-header signature (sync words + 'rom2' tag) must NOT appear in the official image."
-        elif kind == "SYNC_ONLY":
-            msg += " sync-word-only prefix (0x00/0x04) is insufficient under --strict-shinonome; the official headerless image uses ZERO."
-        failures.append(msg)
     # Header padding between the last field (0x74) and offsetHbitmap.
     if any(rom[CHUNK_START + 0x74:CHUNK_START + HEADER_LENGTH]):
         failures.append("[jfnt] nonzero header padding bytes (0x74..0x84)")
-    # Post-chunk tail: builder zero-initialises the whole ROM.
-    if strict and any(rom[CHUNK_START + CHUNK_SIZE:]):
-        failures.append("[jfnt] nonzero bytes after JFNT chunk end")
     # Copyright string.
     cstart = CHUNK_START + COPYRIGHT_OFFSET
     chunk_end = CHUNK_START + CHUNK_SIZE
@@ -926,6 +951,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     copyright_text = ""
     if rom_ok:
+        if len(rom) == ROM_SIZE:
+            verify_standard_rom2_filesystem(rom, failures)
         copyright_text = verify_jfnt_header(
             rom, failures, strict=args.strict_shinonome
         )

@@ -132,7 +132,7 @@ sanitizers; a failure there fails the job.
 | --- | --- | --- |
 | `shinonome-0.9.11p1.tar.bz2` | `95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f` | Pinned and enforced by `make kanji-font` (`SHINONOME_SHA256`) |
 | `shinonome.hex` (7,037 lines) | `9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764` | Enforced by `make kanji-rom` (`EXPECTED_HEX_SHA256`) and by the builder pin |
-| `kanji-rom.bin` (1,048,576 bytes) | `19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2` | Enforced by `make kanji-rom` (`EXPECTED_ROM_SHA256`) |
+| `kanji-rom.bin` (1,048,576 bytes) | `87b8aa3a44a6503a2d8ca71985a2d5007e3158e32e4e16090446a8e0f3910c58` | Current standard-tree product ROM (Phase 5 promotion; runtime evidence from Phase 4); prior headerless value `19b20e8a…` is historical |
 
 All three values are enforced: a mismatch aborts the build. Changing
 an expected value requires the recorded justification described at
@@ -164,76 +164,62 @@ check `wc -c` prints 1048576, compare `sha256sum` output against the
 table above, and repeat the convert/build into a second directory and
 `cmp` the results.
 
-### Management header before the JFNT chunk (experimental, CR11-09/10/14)
+### Standard-tree DiscLabel (current product, Phase 5 promotion)
 
-The builder's default-off `--management-header` flag writes a minimal
-132-byte management/volume-header signature before the JFNT chunk
-(at `0x84`). Field classification, from structural measurement of
-locally held reference images (offsets/sizes only; no genuine bytes
-or strings are copied into this repository or its outputs beyond the
-format signature constants below):
+The normal builder output now always contains a synthetic Portfolio-OS-layout
+DiscLabel in the 132 bytes at `0x00` (before the JFNT chunk at `0x84`):
 
-| Offset | Field | Class | Basis |
-|---|---|---|---|
-| `0x00` (u32) | sync word `0x015A5A5A` | VERIFIED (necessary for 5DO) | 5DO volume-header signature behaviour; Round-11 experiment; ablation: zeroing -> Primary |
-| `0x04` (u32) | sync word `0x5A5A0100` | VERIFIED (necessary for 5DO) | same experiment; ablation: zeroing -> Primary |
-| `0x28` (4 bytes) | ASCII tag `rom2` | UNKNOWN (NOT-NECESSARY-5DO; guest-probe necessity UNKNOWN) | same experiment |
-| other prefix bytes | zero (our implementation) | INFERRED | reference images carry additional size/flag words here; semantics UNKNOWN beyond that |
-| `0x84` | JFNT chunk start (unchanged) | VERIFIED | our JFNT layout; no overlap by construction (prefix < 0x84) |
+- generic padded volume ID `ROM2`;
+- 1-byte volume blocks;
+- a four-page 128-byte tail directory tree for the public example path
+  `System/Graphics/Fonts/Kanji16.4`;
+- the final file record maps to the unchanged JFNT chunk at `0x84`.
 
-Candidate experimental management-header signature sha256 **3309a5ae…** (different from official 19b20e8a…);
-official Makefile path does not enable it — Owner approval pending.
+Directory flags are `LAST` bits + low `0x7` (`public/filesystem.h`:
+`DIRECTORY|READONLY|FOR_FILESYSTEM`). Runtime ablation showed `0x7`
+succeeds and `0x2f` does not. All IDs are synthetic; no media-derived
+bytes/IDs are used. The JFNT chunk `[0x84, 0x84+0xE1E7F)` is
+byte-identical to the prior generated image.
 
-Without the signature, 5DO 1.27.0 `bios info` classifies the image
-as an unrecognized primary BIOS (volume-header classification only;
-Round-11 experiment), and on the tested retail disc its guest frame
-behaviour differs from the anonymous stock/reference control run
-(fade-phase timing, no text change). With only the signature words +
-tag added, 5DO classifies it Secondary and guest frame behaviour
-matches that control run (`docs/KANJI_RUNTIME_COMPAT.md`). This
-classification gate is **not** a guest-mapping or rendering barrier:
-the Round-14 v5 homebrew probe on unmodified 5DO 1.27.0 proves that
-the official headerless ROM2 maps guest-visibly and renders via
-direct reads (`docs/KANJI_RUNTIME_ROUND13.md`). Sync-word-only
-prefix (0x00/0x04, no `rom2` tag) is sufficient for the 5DO
-classification; `rom2` tag is NOT necessary for 5DO (ablation:
-zeroing `rom2` -> still Secondary). Retail-title rendering via the
-standard Portfolio font API remains NOT_PROVEN. Official adoption
-of the header candidate is still Owner-pending; enabling the
-signature for the official image changes bytes `0x00..0x84` and
-thus the ROM SHA-256, so it requires the hash-change record and
-Owner adjudication; the official Makefile path does not enable it
-and the official ROM hash is unchanged.
+The earlier default-off `--management-header` mode is removed.
+
+Product ROM SHA-256: `87b8aa3a44a6503a2d8ca71985a2d5007e3158e32e4e16090446a8e0f3910c58`;
+size 1 MiB. Build, strict verifier, and independent-directory
+reproducibility passed; Rust builder tests 28 passed, clippy/fmt pass.
+
+Phase 4 BVR evidence used a standard-tree candidate that has been
+byte-compared identical to the promoted output: Opera unit-5 mount and
+target open fail/succeed/fail Baseline→Variant→Reversal; 5DO
+`KLoadFont Failed` counts 1129→0→1129 and the variant frame exactly
+matches the stock-control frame. These show mount/open/font load and
+the tested display only. Direct `ReadDiskStream` completion/seek/size/
+header-return and M9/M10 continued gameplay are NOT proven. Do not
+call full-game compatibility PASS. Real hardware not attempted.
 
 ## Known limitations
 
 - Japanese glyph rendering via ROM2 in real games (standard
-  Portfolio font API) is **BLOCKED**: the tested disc's text is
-  disc-resident, so no retail-title run exercises ROM2 glyph
-  rendering (see `docs/KANJI_RUNTIME_COMPAT.md` item 5). Direct
-  homebrew probe rendering on emulators is proven separately;
-  real-hardware verification is NOT_ATTEMPTED.
+  Portfolio font API): targeted font load/display was demonstrated
+  in the scoped Phase 4 BVR on the byte-identical standard-tree
+  candidate (Opera unit-5 mount/open fail-success-fail; 5DO
+  KLoadFont Failed counts 1129->0->1129 with a variant frame
+  matching the stock-control frame). M9/M10 continued gameplay
+  and full-game compatibility remain unverified. Direct homebrew
+  probe rendering on emulators is proven separately; real-hardware
+  verification is NOT_ATTEMPTED.
 - Opera has **no CRC/MD5/SHA gate** for ROM2 in the core (filename
   whitelist in the system directory only; see CR-08 report item 3).
   No CRC spoofing or modification is performed.
-- 5DO 1.27.0 (unmodified) accepts the official headerless ROM2 at
-  the CLI but `bios info` classifies it "unrecognized"; Round 11
-  identified the missing management-header signature as that
-  volume-header classification gate (see
-  `docs/KANJI_RUNTIME_COMPAT.md`). The experimental
-  `--management-header` builder flag restores Secondary
-  classification, but is default-off with no formal adoption
-  pending Owner adjudication (it would change the ROM hash); the
-  official ROM hash is unchanged.
-- The GCC homebrew probe (`tools/homebrew-kanji/`) boots via
-  `make_disc.py` and proves direct ROM2 glyph reads/rendering on
-  both modified Opera r13 (Round 13) and unmodified 5DO 1.27.0
-  (Round 14 v5), using the official headerless ROM2
-  (`docs/KANJI_RUNTIME_ROUND13.md`). That is the probe's direct
-  read/blit, not the standard Portfolio font API; retail-title /
-  font-API rendering remains NOT_PROVEN. On 5DO, only the opt-in
-  `--allow-unsigned-discs` flag triggers an RSA patch-site error
-  (patch site count 0 on oss-BIOS); ordinary unsigned-disc boot
+- Earlier 5DO `bios info` classification observations refer to the
+  historical pre-tree image, not the current standard-tree ROM. The
+  current scoped BVR demonstrates font loading and the tested display,
+  but does not establish direct stream completion or M9/M10 gameplay.
+- The GCC homebrew probe (`tools/homebrew-kanji/`) uses raw-offset
+  ROM2 reads. Its historical results demonstrate JFNT payload behavior,
+  not filesystem-tree traversal or the Portfolio font API. The current
+  product keeps the JFNT chunk byte-identical to that payload. On 5DO,
+  only the opt-in `--allow-unsigned-discs` flag triggers an RSA patch-site
+  error (patch site count 0 on oss-BIOS); ordinary unsigned-disc boot
   without that flag succeeds, so no BIOS change is appropriate.
 - JFNT is an experimental compatibility layout, not a verified clone of
   the retail format.

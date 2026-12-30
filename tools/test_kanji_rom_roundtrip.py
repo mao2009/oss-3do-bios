@@ -444,57 +444,55 @@ class SyntheticRoundTripTest(unittest.TestCase):
 
 
 
-    def test_strict_rejects_mgmt_prefix(self) -> None:
-        """Strict mode must reject experimental management-header prefix."""
-        def add_mgmt(data: bytearray) -> None:
-            data[0x00:0x04] = (0x015A5A5A).to_bytes(4, "big")
-            data[0x04:0x08] = (0x5A5A0100).to_bytes(4, "big")
-            data[0x28:0x2C] = b"rom2"
-        rom = self.mutated_rom("mgmt.bin", add_mgmt)
-        result = self.verify(rom_path=rom, strict=True)
-        out = result.stdout + result.stderr
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("strict mode rejects", out)
-        self.assertIn("EXPERIMENTAL_MGMT", out)
+    def test_standard_filesystem_passes_default_verification(self) -> None:
+        result = self.verify(rom_path=self.rom_path)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS", result.stdout)
 
-    def test_non_strict_accepts_mgmt_prefix(self) -> None:
-        """Non-strict mode accepts experimental management-header prefix."""
-        def add_mgmt(data: bytearray) -> None:
-            data[0x00:0x04] = (0x015A5A5A).to_bytes(4, "big")
-            data[0x04:0x08] = (0x5A5A0100).to_bytes(4, "big")
-            data[0x28:0x2C] = b"rom2"
-        rom = self.mutated_rom("mgmt.bin", add_mgmt)
-        result = self.verify(rom_path=rom)  # no strict
-        self.assertEqual(result.returncode, 0)
-
-    def test_non_strict_accepts_sync_only_prefix(self) -> None:
-        """Non-strict mode accepts sync-word-only prefix."""
-        def add_sync_only(data: bytearray) -> None:
-            data[0x00:0x04] = (0x015A5A5A).to_bytes(4, "big")
-            data[0x04:0x08] = (0x5A5A0100).to_bytes(4, "big")
-        rom = self.mutated_rom("sync-only.bin", add_sync_only)
-        result = self.verify(rom_path=rom)
-        self.assertEqual(result.returncode, 0)
-
-    def test_rejects_sync_word_corrupted_prefix(self) -> None:
-        """Non-strict mode rejects sync-word-corrupted prefix (garbage)."""
+    def test_rejects_invalid_disc_label_sync(self) -> None:
         def corrupt(data: bytearray) -> None:
-            data[0x00] ^= 0xFF  # corrupt sync word 0x00
-        rom = self.mutated_rom("bad-sync.bin", corrupt)
-        result = self.verify(rom_path=rom)
-        out = result.stdout + result.stderr
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("garbage", out)
+            data[1] ^= 0x01
 
-    def test_rejects_garbage_prefix(self) -> None:
-        """Non-strict mode rejects garbage prefix."""
-        def dirty(data: bytearray) -> None:
-            data[0x10] = 0xFF  # non-zero byte in prefix
-        rom = self.mutated_rom("garbage.bin", dirty)
+        rom = self.mutated_rom("bad-disc-sync.bin", corrupt)
         result = self.verify(rom_path=rom)
         out = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("garbage", out)
+        self.assertIn("DiscLabel volume sync bytes mismatch", out)
+
+    def test_rejects_directory_flags_with_unsupported_bits(self) -> None:
+        def add_unsupported_flags(data: bytearray) -> None:
+            page_start = len(data) - 4 * 128
+            record = page_start + 20
+            data[record:record + 4] = (0xC000002F).to_bytes(4, "big")
+
+        rom = self.mutated_rom("bad-directory-flags.bin", add_unsupported_flags)
+        result = self.verify(rom_path=rom)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("page 0 record flags", out)
+
+    def test_rejects_broken_file_avatar_link(self) -> None:
+        def break_link(data: bytearray) -> None:
+            page_start = len(data) - 4 * 128
+            avatar = page_start + 3 * 128 + 20 + 68
+            data[avatar:avatar + 4] = (0).to_bytes(4, "big")
+
+        rom = self.mutated_rom("bad-file-avatar.bin", break_link)
+        result = self.verify(rom_path=rom)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("page 3 avatar 0", out)
+
+    def test_rejects_nonzero_unallocated_tail(self) -> None:
+        def dirty(data: bytearray) -> None:
+            chunk_end = 0x84 + verifier.CHUNK_SIZE
+            data[chunk_end + 10] = 0xFF
+
+        rom = self.mutated_rom("bad-unallocated-tail.bin", dirty)
+        result = self.verify(rom_path=rom)
+        out = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unallocated ROM tail", out)
 
 class HeaderUnitTest(unittest.TestCase):
     """Direct verify_jfnt_header tests on a Shinonome-stamped ROM (F2)."""
@@ -531,13 +529,6 @@ class HeaderUnitTest(unittest.TestCase):
         rom[cstart + len(verifier.SHINONOME_COPYRIGHT) + 5] = 0xFF
         failures = self.check(rom)
         self.assertTrue(any("chunk tail" in f for f in failures), failures)
-
-    def test_post_chunk_break_isolated(self) -> None:
-        rom = self.make_rom()
-        rom[verifier.CHUNK_START + verifier.CHUNK_SIZE + 10] = 0xFF
-        failures = self.check(rom)
-        self.assertTrue(any("after JFNT chunk end" in f for f in failures), failures)
-
 
 @unittest.skipUnless(
     os.environ.get("KANJI_BDF_DIR"),
