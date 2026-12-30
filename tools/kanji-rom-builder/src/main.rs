@@ -363,7 +363,7 @@ fn write_atomic(path: &str, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Parse full argv (including program name at index 0).
 ///
-/// Returns `(input, output, source, manifest, strict, management_header)`. On any usage
+/// Returns `(input, output, source, manifest, strict)`. On any usage
 /// error (wrong positional count, unknown flag, unknown/missing
 /// `--source`/`--manifest` value, duplicated flag) returns `Err(2)`.
 /// Flags may appear before, between, or after the two positionals,
@@ -372,14 +372,13 @@ fn write_atomic(path: &str, bytes: &[u8]) -> std::io::Result<()> {
 /// `--source shinonome` requires `--manifest` (CR-01: no bare
 /// self-declaration); `--strict` additionally requires both and
 /// pins the manifest to the known HEX hash.
-type ParsedArgs = (String, String, Source, Option<String>, bool, bool);
+type ParsedArgs = (String, String, Source, Option<String>, bool);
 
 fn parse_args(args: &[String]) -> Result<ParsedArgs, i32> {
     let mut positionals: Vec<String> = Vec::new();
     let mut requested: Option<&str> = None;
     let mut manifest: Option<String> = None;
     let mut strict = false;
-    let mut management_header = false;
     let mut iter = args.iter().skip(1).peekable();
     while let Some(arg) = iter.next() {
         if arg == "--source" {
@@ -412,11 +411,6 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, i32> {
                 return Err(2);
             }
             strict = true;
-        } else if arg == "--management-header" {
-            if management_header {
-                return Err(2);
-            }
-            management_header = true;
         } else if arg.starts_with('-') && arg.len() > 1 {
             return Err(2);
         } else {
@@ -444,7 +438,6 @@ fn parse_args(args: &[String]) -> Result<ParsedArgs, i32> {
         source,
         manifest,
         strict,
-        management_header,
     ))
 }
 
@@ -664,22 +657,176 @@ fn write_jfnt_header(rom: &mut [u8]) {
     }
 }
 
-/// Experimental (CR10-06 follow-up, Round 11): write the minimal
-/// ROM management/volume-header signature in the 132 bytes before
-/// the JFNT chunk — sync words at 0x00/0x04 and the "rom2" tag at
-/// 0x28, all other prefix bytes zero. Field semantics were inferred
-/// from structural comparison (nonzero-field offsets/sizes only);
-/// no genuine-ROM data is copied. With this header, 5DO 1.27.0
-/// classifies the image as a secondary Kanji ROM and its guest
-/// behaviour matches the genuine-ROM run on the tested title
-/// (see docs/KANJI_RUNTIME_COMPAT.md Round-11 addendum). This is
-/// OFF by default: enabling it changes the ROM hash, so adopting
-/// it for the official image requires an Owner decision (CR09-01
-/// hash-change record).
-fn write_management_header(rom: &mut [u8]) {
-    rom[0x00..0x04].copy_from_slice(&0x015A5A5Au32.to_be_bytes());
-    rom[0x04..0x08].copy_from_slice(&0x5A5A0100u32.to_be_bytes());
-    rom[0x28..0x2C].copy_from_slice(b"rom2");
+// Standard ROM2 filesystem layout. The DiscLabel occupies the 132-byte
+// prefix before JFNT; four 128-byte pages occupy the unused ROM tail.
+const PAGE_SIZE: usize = 128;
+const PAGE_COUNT: usize = 4;
+const DISC_LABEL_RECORD_TYPE: u8 = 1;
+const VOLUME_SYNC_BYTE: u8 = 0x5A;
+const VOLUME_STRUCTURE_VERSION: u8 = 1;
+const DIRECTORY_COUNT: usize = 3;
+const DISCLABEL_OFFSET: usize = 0;
+const DISCLABEL_SIZE: usize = 132;
+const DL_RECORD_TYPE: usize = 0;
+const DL_SYNC_BYTES: usize = 1;
+const DL_SYNC_BYTES_LEN: usize = 5;
+const DL_VERSION: usize = 6;
+const DL_FLAGS: usize = 7;
+const DL_COMMENTARY: usize = 8;
+const DL_COMMENTARY_SIZE: usize = 32;
+const DL_VOLUME_ID: usize = 40;
+const DL_VOLUME_ID_SIZE: usize = 32;
+const DL_VOLUME_UNIQUE_ID: usize = 72;
+const DL_VOLUME_BLOCK_SIZE: usize = 76;
+const DL_VOLUME_BLOCK_COUNT: usize = 80;
+const DL_ROOT_UNIQUE_ID: usize = 84;
+const DL_ROOT_BLOCK_COUNT: usize = 88;
+const DL_ROOT_BLOCK_SIZE: usize = 92;
+const DL_ROOT_LAST_AVATAR: usize = 96;
+const DL_ROOT_AVATARS: usize = 100;
+const DL_ROOT_AVATAR_COUNT: usize = 8;
+const DIRECTORY_HEADER_SIZE: usize = 20;
+const DH_NEXT_BLOCK: usize = 0;
+const DH_PREV_BLOCK: usize = 4;
+const DH_FLAGS: usize = 8;
+const DH_FIRST_FREE_BYTE: usize = 12;
+const DH_FIRST_ENTRY_OFFSET: usize = 16;
+const DIRECTORY_RECORD_SIZE: usize = 72;
+const DR_FLAGS: usize = 0;
+const DR_UNIQUE_ID: usize = 4;
+const DR_TYPE: usize = 8;
+const DR_BLOCK_SIZE: usize = 12;
+const DR_BYTE_COUNT: usize = 16;
+const DR_BLOCK_COUNT: usize = 20;
+const DR_BURST: usize = 24;
+const DR_GAP: usize = 28;
+const DR_NAME: usize = 32;
+const DR_NAME_SIZE: usize = 32;
+const DR_LAST_AVATAR: usize = 64;
+const DR_AVATARS: usize = 68;
+const FILE_TYPE_DIRECTORY: u32 = 0x2a646972;
+const FILE_TYPE_GENERIC: u32 = 0;
+const DIRECTORY_LAST_IN_DIR: u32 = 0x80000000;
+const DIRECTORY_LAST_IN_BLOCK: u32 = 0x40000000;
+// Public Portfolio OS filesystem.h defines the low bits as directory (0x1),
+// read-only (0x2), and for-filesystem (0x4); the following two bits are
+// supports-dirscan (0x8) and info-not-cached (0x20). Runtime ablation showed
+// low flags 0x7 allow the directory path/open, while 0x2f does not.
+const FILE_IS_DIRECTORY: u32 = 0x00000001;
+const FILE_IS_READONLY: u32 = 0x00000002;
+const FILE_IS_FOR_FILESYSTEM: u32 = 0x00000004;
+const DIRECTORY_LOW_FLAGS: u32 = FILE_IS_DIRECTORY | FILE_IS_READONLY | FILE_IS_FOR_FILESYSTEM;
+const FILE_LOW_FLAGS: u32 = FILE_IS_READONLY;
+// Stable synthetic identifiers only; none are copied from external media.
+const VOLUME_UNIQUE_ID: u32 = 0x524F4D32;
+const ROOT_UNIQUE_ID: u32 = 0x524F4F54;
+const SYSTEM_UNIQUE_ID: u32 = 0x53595354;
+const GRAPHICS_UNIQUE_ID: u32 = 0x47524150;
+const FONTS_UNIQUE_ID: u32 = 0x464F4E54;
+const FONT_FILE_UNIQUE_ID: u32 = 0x4A464E54;
+
+fn write_standard_fs(rom: &mut [u8]) {
+    let d = DISCLABEL_OFFSET;
+    rom[d + DL_RECORD_TYPE] = DISC_LABEL_RECORD_TYPE;
+    rom[d + DL_SYNC_BYTES..d + DL_SYNC_BYTES + DL_SYNC_BYTES_LEN].fill(VOLUME_SYNC_BYTE);
+    rom[d + DL_VERSION] = VOLUME_STRUCTURE_VERSION;
+    rom[d + DL_FLAGS] = 0;
+    rom[d + DL_COMMENTARY..d + DL_COMMENTARY + DL_COMMENTARY_SIZE].fill(0);
+    rom[d + DL_VOLUME_ID..d + DL_VOLUME_ID + DL_VOLUME_ID_SIZE].fill(0);
+    rom[d + DL_VOLUME_ID..d + DL_VOLUME_ID + 4].copy_from_slice(b"ROM2");
+    write_u32_be(rom, d + DL_VOLUME_UNIQUE_ID, VOLUME_UNIQUE_ID);
+    write_u32_be(rom, d + DL_VOLUME_BLOCK_SIZE, 1);
+    write_u32_be(rom, d + DL_VOLUME_BLOCK_COUNT, ROM_SIZE as u32);
+    write_u32_be(rom, d + DL_ROOT_UNIQUE_ID, ROOT_UNIQUE_ID);
+    write_u32_be(rom, d + DL_ROOT_BLOCK_COUNT, 1);
+    write_u32_be(rom, d + DL_ROOT_BLOCK_SIZE, PAGE_SIZE as u32);
+    write_u32_be(rom, d + DL_ROOT_LAST_AVATAR, 0);
+    let first_page_off = ROM_SIZE - PAGE_COUNT * PAGE_SIZE;
+    let jfnt_end = CHUNK_START + CHUNK_SIZE as usize;
+    assert!(first_page_off >= jfnt_end);
+    assert!(first_page_off + PAGE_COUNT * PAGE_SIZE <= ROM_SIZE);
+    let first_page_block = first_page_off as u32; // volume block size is one byte
+    for avatar in 0..DL_ROOT_AVATAR_COUNT {
+        write_u32_be(rom, d + DL_ROOT_AVATARS + avatar * 4, first_page_block);
+    }
+
+    const NAMES: [&[u8]; PAGE_COUNT] = [b"System", b"Graphics", b"Fonts", b"Kanji16.4"];
+    const IDS: [u32; PAGE_COUNT] = [
+        SYSTEM_UNIQUE_ID,
+        GRAPHICS_UNIQUE_ID,
+        FONTS_UNIQUE_ID,
+        FONT_FILE_UNIQUE_ID,
+    ];
+    for page in 0..PAGE_COUNT {
+        let page_off = first_page_off + page * PAGE_SIZE;
+        rom[page_off..page_off + PAGE_SIZE].fill(0);
+        write_u32_be(rom, page_off + DH_NEXT_BLOCK, u32::MAX);
+        write_u32_be(rom, page_off + DH_PREV_BLOCK, u32::MAX);
+        write_u32_be(rom, page_off + DH_FLAGS, 0);
+        write_u32_be(
+            rom,
+            page_off + DH_FIRST_FREE_BYTE,
+            (DIRECTORY_HEADER_SIZE + DIRECTORY_RECORD_SIZE) as u32,
+        );
+        write_u32_be(
+            rom,
+            page_off + DH_FIRST_ENTRY_OFFSET,
+            DIRECTORY_HEADER_SIZE as u32,
+        );
+
+        let record = page_off + DIRECTORY_HEADER_SIZE;
+        let is_directory = page < DIRECTORY_COUNT;
+        let flags = DIRECTORY_LAST_IN_DIR
+            | DIRECTORY_LAST_IN_BLOCK
+            | if is_directory {
+                DIRECTORY_LOW_FLAGS
+            } else {
+                FILE_LOW_FLAGS
+            };
+        write_u32_be(rom, record + DR_FLAGS, flags);
+        write_u32_be(rom, record + DR_UNIQUE_ID, IDS[page]);
+        write_u32_be(
+            rom,
+            record + DR_TYPE,
+            if is_directory {
+                FILE_TYPE_DIRECTORY
+            } else {
+                FILE_TYPE_GENERIC
+            },
+        );
+        write_u32_be(
+            rom,
+            record + DR_BLOCK_SIZE,
+            if is_directory { PAGE_SIZE as u32 } else { 1 },
+        );
+        write_u32_be(
+            rom,
+            record + DR_BYTE_COUNT,
+            if is_directory {
+                PAGE_SIZE as u32
+            } else {
+                CHUNK_SIZE
+            },
+        );
+        write_u32_be(
+            rom,
+            record + DR_BLOCK_COUNT,
+            if is_directory { 1 } else { CHUNK_SIZE },
+        );
+        write_u32_be(rom, record + DR_BURST, 1);
+        write_u32_be(rom, record + DR_GAP, 0);
+        let name = NAMES[page];
+        assert!(name.len() < DR_NAME_SIZE);
+        rom[record + DR_NAME..record + DR_NAME + name.len()].copy_from_slice(name);
+        write_u32_be(rom, record + DR_LAST_AVATAR, 0);
+        let avatar = if is_directory {
+            (first_page_off + (page + 1) * PAGE_SIZE) as u32
+        } else {
+            CHUNK_START as u32
+        };
+        write_u32_be(rom, record + DR_AVATARS, avatar);
+    }
+    assert_eq!(DISCLABEL_SIZE, CHUNK_START);
 }
 
 fn write_u32_be(rom: &mut [u8], off: usize, val: u32) {
@@ -708,21 +855,20 @@ fn reject_no_stored_glyphs(included: usize) -> Result<(), &'static str> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let (input_path, output_path, source, manifest_path, strict, management_header) =
-        match parse_args(&args) {
-            Ok(parsed) => parsed,
-            Err(code) => {
-                let prog = args
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("kanji-rom-builder");
-                eprintln!(
-                "usage: {} <unifont.hex> <output.bin> [--source unifont|shinonome|custom] [--manifest <path> [--strict]] [--management-header]",
+    let (input_path, output_path, source, manifest_path, strict) = match parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(code) => {
+            let prog = args
+                .first()
+                .map(String::as_str)
+                .unwrap_or("kanji-rom-builder");
+            eprintln!(
+                "usage: {} <unifont.hex> <output.bin> [--source unifont|shinonome|custom] [--manifest <path> [--strict]]",
                 prog
             );
-                process::exit(code);
-            }
-        };
+            process::exit(code);
+        }
+    };
     let copyright = source.copyright();
     if let Err(e) = validate_copyright(copyright) {
         eprintln!("error: {e}");
@@ -757,9 +903,7 @@ fn main() {
 
     let mut rom = vec![0u8; ROM_SIZE];
     write_jfnt_header(&mut rom);
-    if management_header {
-        write_management_header(&mut rom);
-    }
+    write_standard_fs(&mut rom);
 
     let mut included = 0usize;
     let mut missing = 0usize;
@@ -938,10 +1082,13 @@ mod tests {
         assert_eq!(halfwidth_katakana_slot(0xA0), Some(95));
         assert_eq!(halfwidth_katakana_slot(0xA1), Some(96));
         assert_eq!(halfwidth_katakana_slot(0xDF), Some(158));
+        const {
+            assert!(158 < HALF_COUNT);
+        }
         assert_eq!(halfwidth_katakana_slot(0xE0), None);
         assert_eq!(halfwidth_katakana_slot(0x9F), None);
         // The final slot is the last half-width slot, still in bounds.
-        assert!(158 < HALF_COUNT);
+
         // Glyph sources: 0xA0 has a physical slot but no valid glyph.
         assert_eq!(halfwidth_katakana_codepoint(0xA0), None);
         assert_eq!(halfwidth_katakana_codepoint(0xA1), Some(0xFF61));
@@ -1013,10 +1160,10 @@ mod tests {
     }
     #[test]
     fn glyph_length_exactness() {
-        assert!(half_glyph_to_4bpp(&vec![0u8; 16]).is_some());
-        assert!(half_glyph_to_4bpp(&vec![0u8; 32]).is_none());
-        assert!(full_glyph_to_4bpp(&vec![0u8; 32]).is_some());
-        assert!(full_glyph_to_4bpp(&vec![0u8; 16]).is_none());
+        assert!(half_glyph_to_4bpp(&[0u8; 16]).is_some());
+        assert!(half_glyph_to_4bpp(&[0u8; 32]).is_none());
+        assert!(full_glyph_to_4bpp(&[0u8; 32]).is_some());
+        assert!(full_glyph_to_4bpp(&[0u8; 16]).is_none());
     }
     #[test]
     fn chunk_layout() {
@@ -1147,7 +1294,6 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Unifont,
                 None,
-                false,
                 false
             ))
         );
@@ -1210,7 +1356,6 @@ mod tests {
                     "out.bin".to_string(),
                     Source::Shinonome,
                     Some("m.json".to_string()),
-                    false,
                     false
                 )),
                 "args: {args:?}"
@@ -1239,7 +1384,6 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Unifont,
                 None,
-                false,
                 false
             ))
         );
@@ -1250,7 +1394,6 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Unifont,
                 None,
-                false,
                 false
             ))
         );
@@ -1419,7 +1562,6 @@ mod tests {
                     "out.bin".to_string(),
                     Source::Shinonome,
                     Some("m.json".to_string()),
-                    false,
                     false
                 )),
                 "args: {args:?}"
@@ -1442,8 +1584,7 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Shinonome,
                 Some("m.json".to_string()),
-                true,
-                false
+                true
             ))
         );
         // --manifest requires --source shinonome (explicit or default).
@@ -1717,7 +1858,6 @@ mod tests {
                 "out.bin".to_string(),
                 Source::Custom,
                 None,
-                false,
                 false
             ))
         );
@@ -1734,37 +1874,134 @@ mod tests {
             Err(2)
         );
     }
+
     #[test]
-    fn management_header_flag_and_bytes() {
-        // Parse: flag accepted (with shinonome+manifest), duplicate rejected.
-        assert!(parse_args(&argv(&[
-            "prog",
-            "--source",
-            "shinonome",
-            "--manifest",
-            "m.json",
-            "--management-header",
-            "in.hex",
-            "out.bin"
-        ]))
-        .is_ok());
+    fn standard_rom2_filesystem_tree_layout() {
+        let mut rom = vec![0xA5; ROM_SIZE];
+        let chunk_before = rom[CHUNK_START..CHUNK_START + CHUNK_SIZE as usize].to_vec();
+        write_standard_fs(&mut rom);
+        let u32_at =
+            |offset: usize| u32::from_be_bytes(rom[offset..offset + 4].try_into().unwrap());
+
+        assert_eq!(DISCLABEL_SIZE, CHUNK_START);
+        assert_eq!(rom[DL_RECORD_TYPE], DISC_LABEL_RECORD_TYPE);
         assert_eq!(
-            parse_args(&argv(&[
-                "prog",
-                "--management-header",
-                "--management-header",
-                "in.hex",
-                "out.bin"
-            ])),
+            &rom[DL_SYNC_BYTES..DL_SYNC_BYTES + DL_SYNC_BYTES_LEN],
+            &[VOLUME_SYNC_BYTE; DL_SYNC_BYTES_LEN]
+        );
+        assert_eq!(rom[DL_VERSION], VOLUME_STRUCTURE_VERSION);
+        assert_eq!(rom[DL_FLAGS], 0);
+        assert!(rom[DL_COMMENTARY..DL_COMMENTARY + DL_COMMENTARY_SIZE]
+            .iter()
+            .all(|byte| *byte == 0));
+        assert_eq!(&rom[DL_VOLUME_ID..DL_VOLUME_ID + 4], b"ROM2");
+        assert!(rom[DL_VOLUME_ID + 4..DL_VOLUME_ID + DL_VOLUME_ID_SIZE]
+            .iter()
+            .all(|byte| *byte == 0));
+        assert_eq!(u32_at(DL_VOLUME_UNIQUE_ID), VOLUME_UNIQUE_ID);
+        assert_eq!(u32_at(DL_VOLUME_BLOCK_SIZE), 1);
+        assert_eq!(u32_at(DL_VOLUME_BLOCK_COUNT), ROM_SIZE as u32);
+        assert_eq!(u32_at(DL_ROOT_UNIQUE_ID), ROOT_UNIQUE_ID);
+        assert_eq!(u32_at(DL_ROOT_BLOCK_COUNT), 1);
+        assert_eq!(u32_at(DL_ROOT_BLOCK_SIZE), PAGE_SIZE as u32);
+        assert_eq!(u32_at(DL_ROOT_LAST_AVATAR), 0);
+
+        let first_page = ROM_SIZE - PAGE_COUNT * PAGE_SIZE;
+        assert!(first_page + PAGE_COUNT * PAGE_SIZE <= ROM_SIZE);
+        assert!(first_page >= CHUNK_START + CHUNK_SIZE as usize);
+        assert_eq!(u32_at(DL_ROOT_AVATARS), first_page as u32);
+        for index in 1..DL_ROOT_AVATAR_COUNT {
+            assert_eq!(u32_at(DL_ROOT_AVATARS + index * 4), first_page as u32);
+        }
+
+        let ids = [
+            VOLUME_UNIQUE_ID,
+            ROOT_UNIQUE_ID,
+            SYSTEM_UNIQUE_ID,
+            GRAPHICS_UNIQUE_ID,
+            FONTS_UNIQUE_ID,
+            FONT_FILE_UNIQUE_ID,
+        ];
+        for left in 0..ids.len() {
+            for right in left + 1..ids.len() {
+                assert_ne!(ids[left], ids[right]);
+            }
+        }
+
+        let names: [&[u8]; PAGE_COUNT] = [b"System", b"Graphics", b"Fonts", b"Kanji16.4"];
+        for page in 0..PAGE_COUNT {
+            let page_off = first_page + page * PAGE_SIZE;
+            assert_eq!(u32_at(page_off + DH_NEXT_BLOCK), u32::MAX);
+            assert_eq!(u32_at(page_off + DH_PREV_BLOCK), u32::MAX);
+            assert_eq!(u32_at(page_off + DH_FLAGS), 0);
+            assert_eq!(
+                u32_at(page_off + DH_FIRST_FREE_BYTE),
+                (DIRECTORY_HEADER_SIZE + DIRECTORY_RECORD_SIZE) as u32
+            );
+            assert_eq!(
+                u32_at(page_off + DH_FIRST_ENTRY_OFFSET),
+                DIRECTORY_HEADER_SIZE as u32
+            );
+
+            let record = page_off + DIRECTORY_HEADER_SIZE;
+            let is_directory = page < DIRECTORY_COUNT;
+            let expected_flags = DIRECTORY_LAST_IN_DIR
+                | DIRECTORY_LAST_IN_BLOCK
+                | if is_directory {
+                    DIRECTORY_LOW_FLAGS
+                } else {
+                    FILE_LOW_FLAGS
+                };
+            assert_eq!(u32_at(record + DR_FLAGS), expected_flags);
+            assert_eq!(u32_at(record + DR_UNIQUE_ID), ids[page + 2]);
+            assert_eq!(
+                u32_at(record + DR_TYPE),
+                if is_directory {
+                    FILE_TYPE_DIRECTORY
+                } else {
+                    FILE_TYPE_GENERIC
+                }
+            );
+            assert_eq!(
+                u32_at(record + DR_BLOCK_SIZE),
+                if is_directory { PAGE_SIZE as u32 } else { 1 }
+            );
+            assert_eq!(
+                u32_at(record + DR_BYTE_COUNT),
+                if is_directory {
+                    PAGE_SIZE as u32
+                } else {
+                    CHUNK_SIZE
+                }
+            );
+            assert_eq!(
+                u32_at(record + DR_BLOCK_COUNT),
+                if is_directory { 1 } else { CHUNK_SIZE }
+            );
+            assert_eq!(u32_at(record + DR_BURST), 1);
+            assert_eq!(u32_at(record + DR_GAP), 0);
+            let mut expected_name = [0; DR_NAME_SIZE];
+            expected_name[..names[page].len()].copy_from_slice(names[page]);
+            assert_eq!(
+                &rom[record + DR_NAME..record + DR_NAME + DR_NAME_SIZE],
+                &expected_name
+            );
+            assert_eq!(u32_at(record + DR_LAST_AVATAR), 0);
+            let expected_avatar = if is_directory {
+                (first_page + (page + 1) * PAGE_SIZE) as u32
+            } else {
+                CHUNK_START as u32
+            };
+            assert_eq!(u32_at(record + DR_AVATARS), expected_avatar);
+            assert!(page_off + PAGE_SIZE <= ROM_SIZE);
+        }
+        assert_eq!(
+            &rom[CHUNK_START..CHUNK_START + CHUNK_SIZE as usize],
+            &chunk_before
+        );
+        assert_eq!(
+            parse_args(&argv(&["prog", "--management-header", "in.hex", "out.bin"])),
             Err(2)
         );
-        // Bytes: only the signature words + rom2 tag are written.
-        let mut rom = vec![0u8; ROM_SIZE];
-        write_management_header(&mut rom);
-        assert_eq!(&rom[0x00..0x04], &0x015A5A5Au32.to_be_bytes());
-        assert_eq!(&rom[0x04..0x08], &0x5A5A0100u32.to_be_bytes());
-        assert_eq!(&rom[0x28..0x2C], b"rom2");
-        assert!(rom[0x08..0x28].iter().all(|b| *b == 0));
-        assert!(rom[0x2C..0x84].iter().all(|b| *b == 0));
     }
 }

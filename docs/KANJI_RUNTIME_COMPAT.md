@@ -1,5 +1,32 @@
 # Kanji ROM (ROM2) runtime compatibility: Opera / 5DO investigation (CR-08)
 
+## Phase 5 current status (READ FIRST)
+
+The current product ROM is the standard-tree file, SHA-256
+`87b8aa3a44a6503a2d8ca71985a2d5007e3158e32e4e16090446a8e0f3910c58`,
+1 MiB. It byte-compares identical to the exact standard-tree candidate
+used in Phase 4 BVR. It has a DiscLabel + generic ROM2 volume ID,
+1-byte blocks, four 128-byte tail pages for public example
+System/Graphics/Fonts/Kanji16.4, final file avatar at JFNT 0x84; the
+JFNT chunk `[0x84, 0x84+0xE1E7F)` (925,311 bytes) is unchanged from
+the previous product.
+
+The statements below that describe an "official headerless" ROM are
+**historical / pre-tree** artifacts. They are not reinterpreted as
+results on the new artifact; they describe the earlier headerless image.
+
+Current scoped verdicts (no full-game claim):
+
+- Opera unit-5 mount and target open: fail/succeed/fail
+  (Baseline/Variant/Reversal).
+- 5DO `KLoadFont Failed` counts: 1129→0→1129; variant frame exactly
+  matches the stock-control frame.
+- These support mount/open/font loading and the tested display only.
+- Direct `ReadDiskStream` return/seek/size/JFNT header-arrival and
+  M9/M10 continued gameplay remain **unverified**.
+- Full game compatibility: **NOT_ESTABLISHED**.
+- Real hardware: not attempted (`HARDWARE_UNVERIFIED`).
+
 Status: investigation report for PR #6 (base `4359d01`, Shinonome Kanji ROM
 source; generated-ROM SHA-256 re-verified unchanged at the integrated
 HEAD and its successor, `19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2`). Evidence-based classification of what runs today in emulators.
@@ -39,7 +66,7 @@ presented as an unmodified-emulator result.
 | Shinonome Kanji ROM (generated, this project) | `shinonome` worktree `build/kanji-font/kanji-rom.bin` (1 MiB) | Rebuilt from `4359d01` sources during this investigation; byte-identical to the existing artifact (see item 1). |
 | oss-3do-bios (this project) | `shinonome` worktree `build/oss-3do-bios.bin` (1 MiB) | Used as ROM1 in the runs below. |
 | Anonymous stock/reference control Kanji ROM (local only) | Two stock images present locally; no identifiers, hashes or paths recorded here | Read-only functional comparison only (item 1) and local emulator runs. Never copied into the repo; no hashes, glyphs, or strings from it appear in this report. |
-| Retail game media | Japanese retail title, anonymised as DISC-A (used read-only; no title or path recorded here) | Booted in both emulators (items 5, 8). |
+| Retail game media | Japanese retail title, anonymised as MEDIA-C (used read-only; no title or path recorded here) | Booted in both emulators (items 5, 8). |
 | BiosDevKit | local BiosDevKit checkout at `b9fa8e6` | Validation tooling only; not a 3DO application SDK (item 6). |
 | ARM toolchain | `arm-none-eabi-gcc` 13.2.1 (locally installed toolchain) | Present, but no Portfolio SDK libraries (item 6). |
 
@@ -380,7 +407,7 @@ proofs (see Round 13 addendum and `KANJI_RUNTIME_ROUND13.md`).
 
 Each prior run is bound to its exact configuration; evidence from one
 configuration is never reused for another. Disc media ID is anonymised
-as DISC-A (the same read-only retail disc in all runs below);
+as MEDIA-C (the same read-only retail disc in all runs below);
 full paths/commands live only in the local evidence logs.
 
 | Run | Emulator (build) | Modified? | ROM1 | ROM2 | Frames | Exit | Observed |
@@ -430,7 +457,7 @@ frame@10000 identical to the anonymous stock/reference control run
 the official headerless ROM; frame@3000 identical in all runs).
 Conclusion: **the missing management-header signature was 5DO's
 volume-header classification gate**, with indirect guest-visible path
-divergence on DISC-A. Exact remaining prefix-field semantics
+divergence on MEDIA-C. Exact remaining prefix-field semantics
 (size/flag words beyond the signature) were not needed for
 classification in this experiment and remain undetermined. This is
 **not** JFNT structure, guest JFNT read, or glyph rendering proof:
@@ -480,7 +507,7 @@ adopted), **glyph-change control** (candidate with one glyph byte
 flipped), **no-ROM2** (negative control), and **anonymous
 stock/reference control** (local read-only). Evidence basis:
 host-side functional JFNT field/slot comparison (item 1), unmodified
-5DO 1.27.0 `bios info` management-header ablation and DISC-A frame
+5DO 1.27.0 `bios info` management-header ablation and MEDIA-C frame
 captures, and recorded modified-Opera system-directory inspection.
 No retail identifier, hash, path or title name is reproduced.
 
@@ -489,13 +516,13 @@ No retail identifier, hash, path or title name is reproduced.
   `0x00..0x84`; Round-13 ablation shows both sync words individually
   necessary and the `rom2` tag unnecessary for that classification.
   It does not validate JFNT fields or prove guest glyph reads/rendering
-  (glyph-change control produces identical DISC-A captures).
+  (glyph-change control produces identical MEDIA-C captures).
 - **Existing causal proof scope only:** direct-read rendering by the
   v5 homebrew probe's guest code (ADBIO=0x44, JFNT + slot read, glyph
   blit, single-pixel mutation control) on **modified Opera r13 +
   oss-BIOS** (Round 13) and **unmodified 5DO 1.27.0 + oss-BIOS**
   (Round 14), using the official headerless ROM (c); not the Portfolio
-  font API, not retail DISC-A, and not hardware. On 5DO: no-ROM2 0
+  font API, not retail MEDIA-C, and not hardware. On 5DO: no-ROM2 0
   hits / 10,244 pixels differ, (d) vs (c) 0 pixels differ, (e) vs (c)
   exactly 1 pixel at (70,44); local logs/captures withheld.
 - **Round-13 modified Opera inspection:** (c)/(d)/(e) load and run

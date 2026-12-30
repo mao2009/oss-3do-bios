@@ -1,14 +1,26 @@
 # GCC-based 3DO homebrew Kanji ROM probe (CR09-13, CR12-06)
 
-Status: **BOOTED and causal ROM2-rendering proof obtained on modified
-Opera r13 (Round 13) and unmodified 5DO 1.27.0 (Round 14 v5)**; see
-"Boot evidence" below. No SDK was used; the disc format is the one
-this repo's own oss-BIOS loader implements
+Status: **Historical pre-tree raw-offset ROM2-rendering proof** on
+modified Opera r13 (Round 13) and unmodified 5DO 1.27.0 (Round 14 v5);
+see "Boot evidence" below. The current standard-tree product and its
+filesystem scope are documented in `docs/KANJI_RUNTIME_COMPAT.md`. No
+SDK was used; the disc format is the one this repo's own oss-BIOS loader implements
 (`src/disc.c`, `src/disc_parse.c`, `src/loader.c`, `src/main.c`),
 which is also the format retail discs carry. The only 5DO blocker is
 the `--allow-unsigned-discs` flag's RSA patch-site requirement on the
 BIOS image; ordinary unsigned-disc boot without that flag succeeds,
 so no BIOS change is appropriate.
+
+## Scope note
+
+This probe is a **raw-offset direct-read** of ROM2: it reads JFNT at fixed
+ROM offsets and blits a glyph directly. Its evidence is payload-only (JFNT
+unchanged from the previous product) and does **not** exercise filesystem-tree
+traversal of the standard-tree DiscLabel, nor the new build's mount/open
+path. Filesystem-tree traversal and the new build are covered separately by
+the Phase 4 BVR evidence, byte-compared to the promoted output in Phase 5,
+in `docs/KANJI.md` and
+`docs/KANJI_RUNTIME_COMPAT.md`.
 
 ## What this is
 
@@ -82,7 +94,7 @@ Screenshot causal control (320×240 PNGs, pixel-compared):
 
 | ROM2 | pixels vs mgmt-candidate run |
 |---|---|
-| mgmt-header candidate | — (reference) |
+| mgmt-header candidate (historical) | — (reference) |
 | mgmt + 1 glyph byte flipped (slot 1) | exactly **1 pixel** differs, at (70,44) |
 | no ROM2 | 10,244 pixels differ (marker + glyph absent) |
 
@@ -94,20 +106,22 @@ Opera r13 and unmodified 5DO 1.27.0**. It is the probe's own direct
 ROM2 read/blit, **not** the standard Portfolio font API (that SDK/API
 path remains not exercised; blockers are documented in
 `docs/KANJI_RUNTIME_COMPAT.md`, item 6), and it is not a hardware
-result. The management-header candidate remains an experimental,
-default-off builder option, not officially adopted.
+result. These runs used a historical pre-tree image. The current
+`--management-header` mode is removed and the standard-tree product
+has a new ROM hash, while its JFNT chunk remains byte-identical.
 
 5DO v5 reproduction (supervisor; unmodified `FiveDo.Cli` 1.27.0,
 oss-BIOS ROM1, current standard-sync/BCD MODE1/2352 disc, 300 frames,
 KPRINT enabled, **no `--allow-unsigned-discs`**; local logs and
 captures withheld, no retail disclosures): boot and KPRINT succeeded
-with the official headerless ROM2 (`KANJ hits=00000001`,
+with the historical pre-tree ROM2 image (`KANJ hits=00000001`,
 `adbio_var=00000044`, `chunk=000e1e7f`, `offz=00002844`, `slot=1`).
 Controls: no-ROM2 `hits=00000000` and 10,244 pixels differ from
-official; management-header candidate vs official 0 pixels differ;
-glyph-change control vs official exactly 1 pixel at (70,44). Thus
-the official headerless ROM2 needs no management header for direct
-reads/rendering on 5DO.
+the historical image; the management-header candidate vs historical 0
+pixels differ (JFNT payload byte-identical); glyph-change control
+vs historical exactly 1 pixel at (70,44). This probe tested direct
+ROM2 reads/rendering, not filesystem traversal; the current tree is
+validated separately by the Phase 4/5 BVR.
 
 The earlier 5DO BLOCKED result applied only to
 `--allow-unsigned-discs`: that flag enables 5DO's RSA patcher, which

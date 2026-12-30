@@ -230,10 +230,11 @@ SHINONOME_URL_HTTPS ?=
 SHINONOME_ARCHIVE_LOCAL ?=
 SHINONOME_SHA256 := 95663c95c92ba5765f63ccbdf033eb93b707be01812a989c548db943479c838f
 # CR09-01/CR10: expected output hashes, ENFORCED by kanji-rom before
-# publication. Changing these requires recorded justification (byte
-# range, glyph/license impact, independent verification + review).
+# publication. The ROM hash changes only for the standard synthetic ROM2
+# DiscLabel/directory tree in the prefix and free tail; the full JFNT chunk
+# remains byte-identical to the previous generated image.
 EXPECTED_HEX_SHA256 := 9b45714b6445f4d6f5469fc161738f5d9d22fac3fd6e4edaa367bec570a0c764
-EXPECTED_ROM_SHA256 := 19b20e8a20158c62d66d0b5e18d3b0b526803a5d43a5c7195ce424ff718a61d2
+EXPECTED_ROM_SHA256 := 87b8aa3a44a6503a2d8ca71985a2d5007e3158e32e4e16090446a8e0f3910c58
 KANJI_DIR ?= $(BUILD)/kanji-font
 KANJI_ARCHIVE := $(KANJI_DIR)/shinonome-0.9.11p1.tar.bz2
 KANJI_GENERATIONS := $(KANJI_DIR)/generations
@@ -348,7 +349,7 @@ kanji-rom: kanji-font
 	    cp "$$stage/shinonome-0.9.11p1.manifest.json" "$$gtmp/shinonome-0.9.11p1.manifest.json"; \
 	    cp "$$stage/kanji-rom.bin" "$$gtmp/kanji-rom.bin"; \
 	    python3 -c "import hashlib,json,sys; [print(f, hashlib.sha256(open(f,'rb').read()).hexdigest()) for f in sys.argv[1:]]" "$$gtmp/shinonome.hex" "$$gtmp/shinonome-0.9.11p1.manifest.json" "$$gtmp/kanji-rom.bin" > "$$gtmp/.hashes.tmp"; \
-	    python3 -c "import json,sys; lines=[l.split() for l in open(sys.argv[1]) if l.strip()]; files={p.rsplit('/',1)[-1]: h for p,h in lines}; json.dump({'rom_sha256': files['kanji-rom.bin'], 'files': files, 'management_header': False, 'source': 'shinonome'}, open(sys.argv[2],'w'), indent=1, sort_keys=True)" "$$gtmp/.hashes.tmp" "$$gtmp/generation.json"; \
+	    python3 -c "import json,sys; lines=[l.split() for l in open(sys.argv[1]) if l.strip()]; files={p.rsplit('/',1)[-1]: h for p,h in lines}; json.dump({'rom_sha256': files['kanji-rom.bin'], 'files': files, 'rom2_standard_filesystem': True, 'source': 'shinonome'}, open(sys.argv[2],'w'), indent=1, sort_keys=True)" "$$gtmp/.hashes.tmp" "$$gtmp/generation.json"; \
 	    rm -f "$$gtmp/.hashes.tmp"; \
 	    sync "$$gtmp/shinonome.hex" "$$gtmp/shinonome-0.9.11p1.manifest.json" "$$gtmp/kanji-rom.bin" "$$gtmp/generation.json"; \
 	    python3 -c "import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)" "$$gtmp"; \

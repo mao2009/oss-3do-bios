@@ -1,7 +1,15 @@
 # Kanji ROM runtime — Round 13 evidence (CR12-05/07, CR12-04 ablation)
 
+> **Historical / superseded note:** This report describes pre-tree /
+> headerless artifacts and experiments. It is retained as historical
+> evidence and must not be read as results on the current standard-tree
+> product ROM (SHA-256
+> `87b8aa3a44a6503a2d8ca71985a2d5007e3158e32e4e16090446a8e0f3910c58`).
+> See `docs/KANJI_RUNTIME_COMPAT.md` "Phase 5 current status" for the
+> current scoped verdicts.
+
 Status: Round-13 dynamic evidence for PR #6. Emulator results only;
-**real hardware NOT_ATTEMPTED**. Retail disc anonymised as DISC-A;
+**real hardware NOT_ATTEMPTED**. Retail disc anonymised as MEDIA-C;
 the anonymous stock/reference control ROM was used read-only locally
 and is never reproduced (no retail identifier, hash, path or title in
 this document). Our own ROM hashes are public build products and are
@@ -43,7 +51,7 @@ JFNT parsing or glyph rendering.
 - **Guest JFNT read and glyph rendering** = proven by the direct-read
   homebrew probe on modified Opera r13 (Round 13) and on unmodified
   5DO 1.27.0 (Round 14 v5 below), using the official headerless ROM
-  (c); retail DISC-A remains unproven for JFNT read/render.
+  (c); retail MEDIA-C remains unproven for JFNT read/render.
 - **Portfolio font API** = not exercised by either direct-read probe
   and remains BLOCKED/NOT_ATTEMPTED (no usable Portfolio SDK;
   `KANJI_RUNTIME_COMPAT.md` item 6).
@@ -76,11 +84,11 @@ position is irrelevant. Minimal recognised prefix = the two sync
 words. This classification result is separate from JFNT structure
 (host-side parse) and from guest JFNT read/render proof; necessity of
 prefix bytes for the *guest platform probe* is only indirectly
-inferred from frame divergence on DISC-A, while Opera loads (c)
+inferred from frame divergence on MEDIA-C, while Opera loads (c)
 unchanged. JFNT position/value ablation for 5DO classification was
 not done this round (JFNT unchanged in all rows).
 
-## 5DO guest runs on DISC-A (oss-BIOS ROM1, 10,000 frames)
+## 5DO guest runs on MEDIA-C (oss-BIOS ROM1, 10,000 frames)
 
 Supervisor re-ran these configurations; capture hashes below are
 SHA-256 prefixes of the frame-10000 PNG captures.
@@ -93,7 +101,7 @@ SHA-256 prefixes of the frame-10000 PNG captures.
 
 The (d) f10000 capture equals the Round-11 run with (f) (anonymous
 stock/reference control) and differs from (c): 5DO classifies (d)
-Secondary and guest-visible divergence on DISC-A is fade-phase timing,
+Secondary and guest-visible divergence on MEDIA-C is fade-phase timing,
 not text (Round-11). **Glyph flip (e) changes nothing observable** in
 this title/window: identical frame hash and captures to (d), so no
 ROM2-sourced glyph read/render is demonstrated here. This is indirect
@@ -110,7 +118,7 @@ Opera-r13 (**modified build**, not near-upstream/unmodified; see
 filename (withheld here), core logs FONT ROM load, 10,000 frames exit
 0, screenshots identical across variants. Scope = load and
 no-regression inspection of prefix bytes only; no rendering
-difference is observable on DISC-A because its text is disc-resident
+difference is observable on MEDIA-C because its text is disc-resident
 (Rounds 8–12). No new Opera run is claimed beyond this recorded
 Round-13 inspection.
 
@@ -140,11 +148,11 @@ to `--allow-unsigned-discs`: that option enables 5DO's RSA patcher,
 which requires an RSA check patch site in the BIOS image (patch site
 count 0 on oss-BIOS). Booting without that option avoids the blocker
 entirely, so **no BIOS change is appropriate** and no RSA is faked. Scope remains direct-read probe code, not the
-Portfolio font API, not retail DISC-A and not hardware.
+Portfolio font API, not retail MEDIA-C and not hardware.
 
 ## Causal chain verdicts (target: KANJI_ROM_RENDERING_VERIFIED)
 
-On DISC-A (retail): 5DO "Secondary" is the management-header
+On MEDIA-C (retail): 5DO "Secondary" is the management-header
 classification, **not** JFNT recognition; steps 2–5 are NOT_PROVEN and
 step 6 is refuted in that window (above; (e) has no observable
 effect). On the **Homebrew disc** (CR12-06, Opera r13 + oss-BIOS): all
@@ -163,7 +171,7 @@ the same v5 direct-read chain is PROVEN on the homebrew disc using
 (c); `--allow-unsigned-discs` is the sole RSA patch-site blocker and
 no BIOS change is appropriate (see Round 14 above).
 
-| Step | Retail DISC-A | Homebrew / modified Opera r13 (direct read) | Homebrew / unmodified 5DO 1.27.0 (v5 direct read) |
+| Step | Retail MEDIA-C | Homebrew / modified Opera r13 (direct read) | Homebrew / unmodified 5DO 1.27.0 (v5 direct read) |
 |---|---|---|---|
 | 1 Guest accesses ROM2 | INDIRECT (frame divergence on (d)/(f) vs (a)/(c)) | PROVEN (ADBIO scan hits) | PROVEN (ADBIO `0x44`, hits=1 on (c)) |
 | 2 JFNT recognised | NOT_PROVEN (5DO "Secondary" = management-header classification; JFNT structure equality is host-side parse only) | PROVEN (header fields read) | PROVEN (`chunk=0xE1E7F`, `offz=0x2844`) |
